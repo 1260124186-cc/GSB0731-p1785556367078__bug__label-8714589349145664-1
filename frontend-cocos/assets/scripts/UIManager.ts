@@ -41,6 +41,10 @@ export interface UIElements {
     finalScoreLabel: Label | null;
     /** 最高分标签 */
     bestScoreLabel: Label | null;
+    /** 新纪录提示 */
+    newRecordLabel: Label | null;
+    /** 诊断信息标签 */
+    debugLabel: Label | null;
 }
 
 /**
@@ -69,7 +73,9 @@ export class UIManager {
             powerBarFill: null,
             gameOverPanel: null,
             finalScoreLabel: null,
-            bestScoreLabel: null
+            bestScoreLabel: null,
+            newRecordLabel: null,
+            debugLabel: null
         };
         logger.debug('UIManager instance created');
     }
@@ -253,6 +259,38 @@ export class UIManager {
 
         // 添加 Graphics 组件用于绘制蓄力条
         this.elements.powerBarFill.addComponent(Graphics);
+
+        // 诊断信息标签（默认隐藏，左上角，多行）
+        const debugNode = this.createNode('DebugLabel', this.uiLayer);
+        const debugTransform = debugNode.addComponent(UITransform);
+        debugTransform.setContentSize(460, 200);
+        debugTransform.anchorX = 0;
+        debugTransform.anchorY = 1;
+        // 放到画布左上角（世界坐标原点在中心）
+        debugNode.setPosition(-GameSettings.canvasWidth / 2 + 10, GameSettings.canvasHeight / 2 - 10);
+
+        const debugLabel = debugNode.addComponent(Label);
+        debugLabel.string = '';
+        debugLabel.fontSize = 16;
+        debugLabel.lineHeight = 20;
+        debugLabel.color = UIConfig.successColor;
+        debugLabel.horizontalAlign = Label.HorizontalAlign.LEFT;
+        debugLabel.verticalAlign = Label.VerticalAlign.TOP;
+        debugNode.active = false;
+        this.elements.debugLabel = debugLabel;
+    }
+
+    /**
+     * 设置诊断信息显示（内容为空或不显示时隐藏）
+     * @param visible 是否显示
+     * @param text 诊断文本（多行）
+     */
+    setDebugInfo(visible: boolean, text: string = ''): void {
+        if (!this.elements.debugLabel) return;
+        this.elements.debugLabel.node.active = visible;
+        if (visible) {
+            this.elements.debugLabel.string = text;
+        }
     }
 
     /**
@@ -291,6 +329,11 @@ export class UIManager {
         this.elements.bestScoreLabel = this.createLabel('BestScore', bestCard, '0', 42, UIConfig.warningColor);
         this.elements.bestScoreLabel.node.setPosition(0, 0);
 
+        // 新纪录提示（默认隐藏）
+        this.elements.newRecordLabel = this.createLabel('NewRecord', this.elements.gameOverPanel, '🎉 新纪录！', 22, UIConfig.warningColor);
+        this.elements.newRecordLabel.node.setPosition(0, -40);
+        this.elements.newRecordLabel.node.active = false;
+
         // 再玩一局按钮
         const restartButton = this.createButton('RestartButton', this.elements.gameOverPanel, '再玩一局', 200, 60, this.onStartGame);
         restartButton.setPosition(0, -100);
@@ -323,19 +366,23 @@ export class UIManager {
      * 显示游戏结束面板
      * @param score 最终得分
      * @param bestScore 最高分
+     * @param isNewRecord 是否创造新纪录（由 GameManager 传入，口径统一为 score > bestScore）
      */
-    showGameOverPanel(score: number, bestScore: number): void {
+    showGameOverPanel(score: number, bestScore: number, isNewRecord: boolean = false): void {
         if (this.elements.finalScoreLabel) {
             this.elements.finalScoreLabel.string = score.toString();
         }
         if (this.elements.bestScoreLabel) {
             this.elements.bestScoreLabel.string = bestScore.toString();
         }
+        if (this.elements.newRecordLabel) {
+            this.elements.newRecordLabel.node.active = isNewRecord;
+        }
         if (this.elements.gameOverPanel) {
             this.elements.gameOverPanel.active = true;
         }
 
-        logger.event('SHOW_GAME_OVER', { score, bestScore, isNewRecord: score >= bestScore });
+        logger.event('SHOW_GAME_OVER', { score, bestScore, isNewRecord });
     }
 
     /**

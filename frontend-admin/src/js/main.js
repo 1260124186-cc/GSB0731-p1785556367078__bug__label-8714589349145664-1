@@ -84,7 +84,9 @@ function handleKeyDown(e) {
             break;
             
         case 'Escape':
-            // ESC 键暂停/继续
+        case 'p':
+        case 'P':
+            // ESC / P 键暂停/继续（与 Cocos 版口径一致）
             if (game.state === 'playing') {
                 game.pause();
             } else if (game.state === 'paused') {
@@ -98,6 +100,12 @@ function handleKeyDown(e) {
             if (game.state === 'gameover' || game.state === 'paused') {
                 game.backToHome();
             }
+            break;
+
+        case 'd':
+        case 'D':
+            // D 键切换轻量诊断浮层
+            game.toggleDebug();
             break;
     }
 }

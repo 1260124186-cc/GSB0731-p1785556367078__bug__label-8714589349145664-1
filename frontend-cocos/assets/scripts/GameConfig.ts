@@ -12,16 +12,16 @@ import { Color } from 'cc';
  * 平台配置
  */
 export const PlatformConfig = {
-    /** 平台最小宽度 */
-    minWidth: 80,
-    /** 平台最大宽度 */
-    maxWidth: 150,
+    /** 平台最小宽度（Web 60 × 画布宽比 1.2） */
+    minWidth: 72,
+    /** 平台最大宽度（Web 120 × 1.2） */
+    maxWidth: 144,
     /** 平台高度 */
     height: 20,
-    /** 平台之间最小间距 */
-    minGap: 100,
-    /** 平台之间最大间距 */
-    maxGap: 200,
+    /** 平台之间最小间距（Web 80 × 1.2） */
+    minGap: 96,
+    /** 平台之间最大间距（Web 200 × 1.2） */
+    maxGap: 240,
     /** 平台默认颜色 */
     color: new Color(103, 194, 58, 255),
     /** 平台高亮颜色（目标平台） */
@@ -30,6 +30,11 @@ export const PlatformConfig = {
 
 /**
  * 玩家配置
+ *
+ * 手感与 Web 版基线严格对齐（同一组规格换算到 Cocos 坐标，画布 960×640）：
+ * - 蓄满时长 1.5s；飞行时间 0.8s；弧顶高 120×(640/450)=170.7；
+ * - 跳距 = vx·0.8s，最小 48×1.2=57.6、最大 288×1.2=345.6（px）；
+ * - 只有水平速度随蓄力线性变化，垂直速度固定，避免二次方曲线过激进。
  */
 export const PlayerConfig = {
     /** 玩家宽度 */
@@ -38,14 +43,18 @@ export const PlayerConfig = {
     height: 60,
     /** 玩家颜色 */
     color: new Color(64, 158, 255, 255),
-    /** 最小跳跃力度 */
-    minJumpForce: 300,
-    /** 最大跳跃力度 */
-    maxJumpForce: 800,
-    /** 蓄力速度 */
-    chargeSpeed: 500,
-    /** 重力加速度 */
-    gravity: -1500
+    /** 最小水平力度：minVx/hScale = (57.6/0.8)/0.8 = 90 */
+    minJumpForce: 90,
+    /** 最大水平力度：maxVx/hScale = (345.6/0.8)/0.8 = 540 */
+    maxJumpForce: 540,
+    /** 蓄力速度（力度/秒）：力度区间 450 ÷ 蓄满 1.5s = 300 */
+    chargeSpeed: 300,
+    /** 水平速度系数（力度 → vx） */
+    horizontalScale: 0.8,
+    /** 固定垂直起跳速度（向上）：4·apex/t = 4·170.7/0.8 = 853.3，弧顶与 Web 等比 */
+    jumpVerticalSpeed: 853.3,
+    /** 重力加速度（向下为负）：2·vy/t = 2·853.3/0.8 = 2133.3 */
+    gravity: -2133.3
 };
 
 /**
@@ -108,6 +117,8 @@ export enum GameState {
     CHARGING = 'charging',
     /** 跳跃中 */
     JUMPING = 'jumping',
+    /** 暂停 */
+    PAUSED = 'paused',
     /** 游戏结束 */
     GAME_OVER = 'gameover'
 }

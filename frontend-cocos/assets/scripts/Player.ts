@@ -132,13 +132,26 @@ export class Player {
     }
 
     /**
+     * 中止蓄力（触摸取消 / 暂停 / 失焦），恢复缩放且不起跳
+     */
+    cancelCharging(): void {
+        this.power = 0;
+        this.node.setScale(1, this.originalScaleY, 1);
+        logger.debug('Charging canceled');
+    }
+
+    /**
      * 开始跳跃
+     *
+     * 水平速度随蓄力线性变化，垂直速度固定（恒定跳跃高度），
+     * 使落点距离与蓄力时长线性相关，与 Web 版手感一致。
      */
     jump(): void {
-        // 计算跳跃力度
+        // 水平力度：最小力度 + 蓄力
         const jumpForce = PlayerConfig.minJumpForce + this.power;
-        this.vx = jumpForce * 0.8;
-        this.vy = jumpForce * 0.6;
+        this.vx = jumpForce * PlayerConfig.horizontalScale;
+        // 垂直速度固定，向上为正
+        this.vy = PlayerConfig.jumpVerticalSpeed;
         this.isJumping = true;
 
         // 重置落地检测状态
