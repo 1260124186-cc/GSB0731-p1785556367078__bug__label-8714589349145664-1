@@ -9,7 +9,6 @@ import { GameConfig } from '../config.js';
 
 class Score {
     constructor() {
-        // 分数显示元素
         this.currentScoreEl = $id('currentScore');
         this.statusScoreEl = $id('statusScore');
         this.statusBestScoreEl = $id('statusBestScore');
@@ -17,12 +16,12 @@ class Score {
         this.bestScoreEl = $id('bestScore');
         this.scoreCommentEl = $id('scoreComment');
         this.newRecordTipEl = $id('newRecordTip');
-        
-        // 分数状态
+
         this._score = 0;
         this._bestScore = this._loadBestScore();
-        
-        // 初始化显示
+
+        this._animTimers = [];
+
         this._updateDisplay();
     }
 
@@ -64,8 +63,38 @@ class Score {
      * 重置分数
      */
     reset() {
+        this._clearAnimTimers();
         this._score = 0;
         this._updateDisplay();
+        if (this.newRecordTipEl) {
+            removeClass(this.newRecordTipEl, 'show');
+        }
+        if (this.finalScoreEl) {
+            this.finalScoreEl.style.transition = '';
+            this.finalScoreEl.style.transform = '';
+        }
+        if (this.currentScoreEl) {
+            removeClass(this.currentScoreEl, 'animate-bounce');
+        }
+        if (this.statusScoreEl) {
+            removeClass(this.statusScoreEl, 'animate-bounce');
+        }
+    }
+
+    _clearAnimTimers() {
+        for (const t of this._animTimers) {
+            clearTimeout(t);
+        }
+        this._animTimers = [];
+    }
+
+    _trackTimer(fn, delay) {
+        const id = setTimeout(() => {
+            this._animTimers = this._animTimers.filter(t => t !== id);
+            fn();
+        }, delay);
+        this._animTimers.push(id);
+        return id;
     }
 
     /**
@@ -87,27 +116,27 @@ class Score {
      */
     updateFinalScore() {
         const isNewRecord = this.checkBestScore();
-        
+
         if (this.finalScoreEl) {
             this.finalScoreEl.textContent = formatNumber(this._score);
-            // 添加动画效果
+            this.finalScoreEl.style.transition = '';
             this.finalScoreEl.style.transform = 'scale(0)';
-            setTimeout(() => {
-                this.finalScoreEl.style.transition = 'transform 0.5s cubic-bezier(0.68, -0.55, 0.265, 1.55)';
-                this.finalScoreEl.style.transform = 'scale(1)';
-            }, 100);
+            this._trackTimer(() => {
+                if (this.finalScoreEl) {
+                    this.finalScoreEl.style.transition = 'transform 0.5s cubic-bezier(0.68, -0.55, 0.265, 1.55)';
+                    this.finalScoreEl.style.transform = 'scale(1)';
+                }
+            }, 50);
         }
-        
+
         if (this.bestScoreEl) {
             this.bestScoreEl.textContent = formatNumber(this._bestScore);
         }
-        
-        // 更新得分评价
+
         if (this.scoreCommentEl) {
             this.scoreCommentEl.textContent = this._getScoreComment(this._score);
         }
-        
-        // 显示/隐藏新纪录提示
+
         if (this.newRecordTipEl) {
             if (isNewRecord) {
                 addClass(this.newRecordTipEl, 'show');
@@ -115,7 +144,7 @@ class Score {
                 removeClass(this.newRecordTipEl, 'show');
             }
         }
-        
+
         return isNewRecord;
     }
     
@@ -159,18 +188,16 @@ class Score {
      * @private
      */
     _animateScoreChange() {
-        // 头部分数动画
         if (this.currentScoreEl) {
             addClass(this.currentScoreEl, 'animate-bounce');
-            setTimeout(() => {
+            this._trackTimer(() => {
                 removeClass(this.currentScoreEl, 'animate-bounce');
             }, 500);
         }
-        
-        // 状态栏分数动画
+
         if (this.statusScoreEl) {
             addClass(this.statusScoreEl, 'animate-bounce');
-            setTimeout(() => {
+            this._trackTimer(() => {
                 removeClass(this.statusScoreEl, 'animate-bounce');
             }, 500);
         }
@@ -181,15 +208,24 @@ class Score {
      * @private
      */
     _loadBestScore() {
-        return getFromStorage(GameConfig.storage.bestScore, 0);
+        try {
+            const raw = localStorage.getItem(GameConfig.storage.bestScore);
+            if (raw === null) return 0;
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed) || parsed < 0) return 0;
+            return Math.floor(parsed);
+        } catch (e) {
+            console.warn('Error reading best score:', e);
+            return 0;
+        }
     }
 
-    /**
-     * 保存最高分
-     * @private
-     */
     _saveBestScore() {
-        saveToStorage(GameConfig.storage.bestScore, this._bestScore);
+        try {
+            localStorage.setItem(GameConfig.storage.bestScore, String(this._bestScore));
+        } catch (e) {
+            console.warn('Error saving best score:', e);
+        }
     }
 
     /**

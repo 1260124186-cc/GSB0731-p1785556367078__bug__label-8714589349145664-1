@@ -1,115 +1,197 @@
 /**
  * Game 游戏主控制器
  * 管理游戏的核心逻辑和状态
+ *
+ * 关键设计：
+ * - _sessionId（输入会话纪元）：每次 start/gameOver/backToHome 递增，
+ *   游戏循环和异步回调通过校验 sessionId 防止旧会话污染新状态。
+ * - resize 按新旧缩放比重标定存量平台位置/宽度、玩家坐标、相机，
+ *   保证窗口变化后所有游戏对象同步缩放，不会出现旧尺寸残留。
  */
 
-import { GameConfig, adjustConfig } from '../config.js';
+import { GameConfig, adjustConfig, getScale } from '../config.js';
 import { Platform, createNextPlatform } from './Platform.js';
 import { Player, PlayerState } from './Player.js';
-import { checkLandingOnPlatform, checkPlayerFallen, calculateCameraX } from './Physics.js';
+import { checkPlayerFallen, calculateCameraX } from './Physics.js';
 import { $id, addClass, removeClass, setText } from '../utils/dom.js';
 import { debounce } from '../utils/helpers.js';
 import toast from '../ui/Toast.js';
 import { score } from '../ui/Score.js';
 
-// 游戏状态枚举
 export const GameState = {
-    IDLE: 'idle',         // 等待开始
-    PLAYING: 'playing',   // 游戏中
-    PAUSED: 'paused',     // 暂停
-    GAME_OVER: 'gameover' // 游戏结束
+    IDLE: 'idle',
+    PLAYING: 'playing',
+    PAUSED: 'paused',
+    GAME_OVER: 'gameover'
 };
 
 export class Game {
     constructor(canvasId) {
-        // 获取 Canvas
         this.canvas = $id(canvasId);
         this.ctx = this.canvas.getContext('2d');
 
-        // 游戏状态
         this.state = GameState.IDLE;
 
-        // 游戏对象
         this.player = null;
         this.platforms = [];
         this.currentPlatformIndex = 0;
 
-        // 相机
         this.cameraX = 0;
         this.targetCameraX = 0;
 
-        // 地面位置
         this.groundY = 0;
 
-        // 时间
         this.lastTime = 0;
         this.animationId = null;
 
-        // UI 元素
         this.startOverlay = $id('startOverlay');
         this.gameOverOverlay = $id('gameOverOverlay');
         this.powerBarContainer = $id('powerBarContainer');
         this.powerBarFill = $id('powerBarFill');
         this.gameStatusBadge = $id('gameStatus');
 
-        // 输入状态
         this.isPointerDown = false;
+        this._activePointerSession = -1;
+        this.debugEnabled = this._detectDebug();
+        this.debugEl = null;
 
-        // 初始化
+        this._sessionId = 0;
+        this._lastScale = 1;
+        this._bound = {};
+        this._pauseOverlay = null;
+
         this._init();
     }
 
-    /**
-     * 初始化游戏
-     * @private
-     */
-    _init() {
-        // 设置 Canvas 尺寸
-        this._resizeCanvas();
-
-        // 监听窗口大小变化
-        window.addEventListener('resize', debounce(() => this._resizeCanvas(), 200));
-
-        // 绑定输入事件
-        this._bindInputEvents();
-
-        // 初始化UI状态
-        this._updateStatusBadge('等待开始');
-
-        // 绘制初始背景
-        this._drawBackground();
+    _detectDebug() {
+        try {
+            if (GameConfig.debug) return true;
+            const params = new URLSearchParams(window.location.search);
+            return params.has('debug') || params.get('debug') === '1';
+        } catch (e) {
+            return false;
+        }
     }
 
-    /**
-     * 调整 Canvas 尺寸
-     * @private
-     */
+    _init() {
+        this._resizeCanvas();
+        this._bindInputEvents();
+        this._createPauseOverlay();
+        this._updateStatusBadge('等待开始');
+        this._drawBackground();
+
+        if (this.debugEnabled) {
+            this._createDebugOverlay();
+        }
+    }
+
+    _createPauseOverlay() {
+        this._pauseOverlay = document.createElement('div');
+        this._pauseOverlay.className = 'game-overlay game-overlay--hidden';
+        this._pauseOverlay.innerHTML =
+            '<div class="overlay-content">' +
+            '<h1 class="game-title">已暂停</h1>' +
+            '<p class="game-subtitle">按 ESC 或点击继续</p>' +
+            '<button class="el-button el-button--primary el-button--large" id="resumeBtn">' +
+            '<span>继续游戏</span></button>' +
+            '</div>';
+        this.canvas.parentElement.appendChild(this._pauseOverlay);
+
+        const resumeBtn = this._pauseOverlay.querySelector('#resumeBtn');
+        if (resumeBtn) {
+            resumeBtn.addEventListener('click', () => this.resume());
+        }
+    }
+
+    _createDebugOverlay() {
+        this.debugEl = document.createElement('div');
+        this.debugEl.style.cssText = [
+            'position:absolute', 'top:8px', 'left:8px', 'z-index:20',
+            'padding:6px 10px', 'font:12px/1.5 monospace',
+            'background:rgba(0,0,0,0.65)', 'color:#67c23a',
+            'border-radius:6px', 'pointer-events:none', 'white-space:pre'
+        ].join(';');
+        this.canvas.parentElement.appendChild(this.debugEl);
+    }
+
     _resizeCanvas() {
         const wrapper = this.canvas.parentElement;
         const rect = wrapper.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
 
-        // 设置 Canvas 实际尺寸
-        this.canvas.width = rect.width * window.devicePixelRatio;
-        this.canvas.height = rect.height * window.devicePixelRatio;
-
-        // 设置 CSS 尺寸
+        this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+        this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
         this.canvas.style.width = rect.width + 'px';
         this.canvas.style.height = rect.height + 'px';
 
-        // 缩放上下文以匹配设备像素比
-        this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.scale(dpr, dpr);
 
-        // 保存实际绘制尺寸
         this.width = rect.width;
         this.height = rect.height;
 
-        // 计算地面位置
+        const oldScale = this._lastScale;
+        const oldGroundY = this.groundY;
+        adjustConfig(this.width, this.height);
+        const newScale = getScale();
+        this._lastScale = newScale;
+
         this.groundY = this.height * GameConfig.game.groundY;
 
-        // 调整游戏配置
-        adjustConfig(this.width, this.height);
+        const scaleRatio = oldScale > 0 ? newScale / oldScale : 1;
+        const hasGameObjects = this.platforms.length > 0;
 
-        // 如果游戏已开始，重新绘制
+        if (hasGameObjects) {
+            for (const p of this.platforms) {
+                if (scaleRatio !== 1) {
+                    p.x *= scaleRatio;
+                    p.width *= scaleRatio;
+                }
+                p.y = this.groundY;
+            }
+
+            if (this.player) {
+                const pl = this.player;
+
+                if (scaleRatio !== 1) {
+                    pl._x *= scaleRatio;
+                    pl.prevX *= scaleRatio;
+
+                    const onPlatform = pl.state === PlayerState.IDLE
+                        || pl.state === PlayerState.LANDED
+                        || pl.state === PlayerState.DEAD;
+
+                    if (onPlatform) {
+                        const curPlat = this.platforms[this.currentPlatformIndex];
+                        if (curPlat) {
+                            pl._y = curPlat.top;
+                            pl.prevBottom = curPlat.top;
+                        }
+                    } else {
+                        const heightAbove = oldGroundY - pl._y;
+                        const newHeightAbove = heightAbove * scaleRatio;
+                        pl._y = this.groundY - newHeightAbove;
+
+                        const prevHeightAbove = oldGroundY - pl.prevBottom;
+                        const newPrevHeightAbove = prevHeightAbove * scaleRatio;
+                        pl.prevBottom = this.groundY - newPrevHeightAbove;
+
+                        pl.velocityX *= scaleRatio;
+                        pl.velocityY *= scaleRatio;
+                    }
+                }
+
+                pl.refreshSize();
+            }
+
+            if (scaleRatio !== 1) {
+                this.cameraX *= scaleRatio;
+                this.targetCameraX *= scaleRatio;
+            }
+        }
+
+        this.platforms.forEach(p => p.refreshSize());
+
         if (this.state !== GameState.IDLE) {
             this._draw();
         } else {
@@ -117,61 +199,110 @@ export class Game {
         }
     }
 
-    /**
-     * 绑定输入事件
-     * @private
-     */
     _bindInputEvents() {
-        // 鼠标事件
-        this.canvas.addEventListener('mousedown', (e) => this._onPointerDown(e));
-        this.canvas.addEventListener('mouseup', (e) => this._onPointerUp(e));
-        this.canvas.addEventListener('mouseleave', (e) => this._onPointerUp(e));
+        this._bound.onMouseDown = (e) => this._onPointerDown(e);
+        this._bound.onMouseUp = (e) => this._onPointerUp(e);
+        this._bound.onTouchStart = (e) => { e.preventDefault(); this._onPointerDown(e); };
+        this._bound.onTouchEnd = (e) => { e.preventDefault(); this._onPointerUp(e); };
+        this._bound.onTouchCancel = (e) => { e.preventDefault(); this._onPointerCancel(e); };
+        this._bound.onWindowMouseUp = (e) => this._onPointerUp(e);
+        this._bound.onVisibilityChange = () => this._onVisibilityChange();
+        this._bound.onContextMenu = (e) => { e.preventDefault(); };
+        this._bound.onResize = debounce(() => this._resizeCanvas(), 150);
 
-        // 触摸事件
-        this.canvas.addEventListener('touchstart', (e) => {
-            e.preventDefault();
-            this._onPointerDown(e);
-        }, { passive: false });
+        this.canvas.addEventListener('mousedown', this._bound.onMouseDown);
+        this.canvas.addEventListener('mouseup', this._bound.onMouseUp);
+        this.canvas.addEventListener('touchstart', this._bound.onTouchStart, { passive: false });
+        this.canvas.addEventListener('touchend', this._bound.onTouchEnd, { passive: false });
+        this.canvas.addEventListener('touchcancel', this._bound.onTouchCancel, { passive: false });
+        this.canvas.addEventListener('contextmenu', this._bound.onContextMenu);
 
-        this.canvas.addEventListener('touchend', (e) => {
-            e.preventDefault();
-            this._onPointerUp(e);
-        }, { passive: false });
-
-        this.canvas.addEventListener('touchcancel', (e) => this._onPointerUp(e));
+        window.addEventListener('mouseup', this._bound.onWindowMouseUp);
+        window.addEventListener('blur', this._bound.onVisibilityChange);
+        document.addEventListener('visibilitychange', this._bound.onVisibilityChange);
+        window.addEventListener('resize', this._bound.onResize);
     }
 
-    /**
-     * 指针按下
-     * @private
-     */
     _onPointerDown(e) {
         if (this.state !== GameState.PLAYING) return;
+        if (!this.player) return;
         if (this.player.state !== PlayerState.IDLE && this.player.state !== PlayerState.LANDED) return;
 
         this.isPointerDown = true;
+        this._activePointerSession = this._sessionId;
         this.player.startCharging();
-
-        // 显示蓄力条
         addClass(this.powerBarContainer, 'power-bar-container--visible');
     }
 
-    /**
-     * 指针抬起
-     * @private
-     */
     _onPointerUp(e) {
         if (!this.isPointerDown) return;
-        if (this.state !== GameState.PLAYING) return;
-
+        if (this._activePointerSession !== this._sessionId) {
+            this.isPointerDown = false;
+            this._activePointerSession = -1;
+            return;
+        }
         this.isPointerDown = false;
+        this._activePointerSession = -1;
 
-        if (this.player.state === PlayerState.CHARGING) {
-            this.player.jump();
-            toast.info('起跳!', 1000);
+        if (this.state !== GameState.PLAYING) {
+            this._cancelChargingUI();
+            return;
         }
 
-        // 隐藏蓄力条
+        if (this.player && this.player.state === PlayerState.CHARGING) {
+            this.player.jump();
+        }
+
+        this._hidePowerBar();
+    }
+
+    _onPointerCancel(e) {
+        if (!this.isPointerDown) return;
+        if (this._activePointerSession !== this._sessionId) {
+            this.isPointerDown = false;
+            this._activePointerSession = -1;
+            return;
+        }
+        this.isPointerDown = false;
+        this._activePointerSession = -1;
+
+        if (this.state === GameState.PLAYING && this.player &&
+            this.player.state === PlayerState.CHARGING) {
+            const minP = GameConfig.power.minPower;
+            if (this.player.power >= minP * 0.5) {
+                this.player.jump();
+            } else {
+                this.player.cancelCharging();
+            }
+        } else {
+            if (this.player) this.player.cancelCharging();
+        }
+        this._hidePowerBar();
+    }
+
+    _onVisibilityChange() {
+        if (document.hidden || !document.hasFocus()) {
+            if (this.state === GameState.PLAYING) {
+                if (this.isPointerDown) {
+                    this.isPointerDown = false;
+                    if (this.player && this.player.state === PlayerState.CHARGING) {
+                        this.player.cancelCharging();
+                    }
+                    this._hidePowerBar();
+                }
+                this.pause();
+            }
+        }
+    }
+
+    _cancelChargingUI() {
+        if (this.player && this.player.state === PlayerState.CHARGING) {
+            this.player.cancelCharging();
+        }
+        this._hidePowerBar();
+    }
+
+    _hidePowerBar() {
         removeClass(this.powerBarContainer, 'power-bar-container--visible');
         if (this.powerBarFill) {
             this.powerBarFill.style.width = '0%';
@@ -179,234 +310,175 @@ export class Game {
     }
 
     /**
-     * 开始游戏
+     * 开始游戏 / 重新开始
+     * 递增 sessionId 使所有旧循环/回调失效。
      */
     start() {
-        // 重置游戏状态
+        this._sessionId++;
+        const mySession = this._sessionId;
+
+        if (this.animationId) {
+            cancelAnimationFrame(this.animationId);
+            this.animationId = null;
+        }
+
         this._resetGame();
 
-        // 隐藏覆盖层
         addClass(this.startOverlay, 'game-overlay--hidden');
         addClass(this.gameOverOverlay, 'game-overlay--hidden');
+        if (this._pauseOverlay) addClass(this._pauseOverlay, 'game-overlay--hidden');
 
-        // 设置游戏状态
         this.state = GameState.PLAYING;
+        this.isPointerDown = false;
         this._updateStatusBadge('游戏中', 'playing');
 
-        // 开始游戏循环
         this.lastTime = performance.now();
-        this._gameLoop();
-
-        toast.success('游戏开始！按住蓄力，松开跳跃', 2000);
+        this._gameLoop(mySession);
     }
 
-    /**
-     * 重置游戏
-     * @private
-     */
     _resetGame() {
-        // 重置分数
+        this.isPointerDown = false;
+        this._activePointerSession = -1;
+        this._hidePowerBar();
+
         score.reset();
 
-        // 重置相机
         this.cameraX = 0;
         this.targetCameraX = 0;
 
-        // 创建平台
         this.platforms = [];
         this.currentPlatformIndex = 0;
 
-        // 第一个平台（初始平台）
-        const firstPlatform = new Platform(
-            100,
-            this.groundY,
-            GameConfig.platform.maxWidth
-        );
+        const firstWidth = GameConfig.platform.maxWidth;
+        const firstPlatform = new Platform(100, this.groundY, firstWidth);
         this.platforms.push(firstPlatform);
 
-        // 第二个平台
         const secondPlatform = createNextPlatform(firstPlatform, this.groundY);
         secondPlatform.setHighlighted(true);
         this.platforms.push(secondPlatform);
 
-        // 创建玩家
-        this.player = new Player(
-            firstPlatform.centerX,
-            firstPlatform.top
-        );
+        this.player = new Player(firstPlatform.centerX, firstPlatform.top);
     }
 
-    /**
-     * 游戏主循环
-     * @private
-     */
-    _gameLoop() {
+    _gameLoop(sessionId) {
         if (this.state !== GameState.PLAYING) return;
+        if (sessionId !== this._sessionId) return;
 
         const currentTime = performance.now();
-        const deltaTime = Math.min((currentTime - this.lastTime) / 1000, 0.05); // 限制最大deltaTime
+        const deltaTime = Math.min((currentTime - this.lastTime) / 1000, 0.05);
         this.lastTime = currentTime;
 
-        // 更新
         this._update(deltaTime);
-
-        // 绘制
         this._draw();
 
-        // 继续循环
-        this.animationId = requestAnimationFrame(() => this._gameLoop());
+        this.animationId = requestAnimationFrame(() => this._gameLoop(sessionId));
     }
 
-    /**
-     * 更新游戏状态
-     * @private
-     */
     _update(deltaTime) {
-        // 更新玩家
         this._updatePlayer(deltaTime);
-
-        // 更新相机
         this._updateCamera(deltaTime);
-
-        // 更新蓄力条
         this._updatePowerBar();
-
-        // 检测游戏结束
         this._checkGameOver();
+        if (this.debugEnabled) this._updateDebug();
     }
 
-    /**
-     * 更新玩家
-     * @private
-     */
     _updatePlayer(deltaTime) {
-        // 更新蓄力
+        if (!this.player) return;
+
+        this.player.update(deltaTime);
+
         if (this.player.state === PlayerState.CHARGING) {
             this.player.updateCharging(deltaTime);
         }
 
-        // 更新物理
         if (this.player.state === PlayerState.JUMPING || this.player.state === PlayerState.FALLING) {
             this.player.updatePhysics(deltaTime, this.groundY);
-
-            // 检测落地
             this._checkLanding();
         }
     }
 
-    /**
-     * 检测落地
-     * @private
-     */
     _checkLanding() {
-        if (this.player.state !== PlayerState.FALLING) return;
+        if (!this.player || this.player.state !== PlayerState.FALLING) return;
 
-        // 获取目标平台（下一个平台）
         const targetPlatform = this.platforms[this.currentPlatformIndex + 1];
-
         if (!targetPlatform) return;
 
-        // 使用玩家自身的落地检测方法（包含状态机逻辑）
         if (this.player.canLandOnPlatform(targetPlatform)) {
-            // 成功落地
             this.player.land(targetPlatform.top);
             this._onSuccessfulLanding(targetPlatform);
         }
     }
 
-    /**
-     * 成功落地处理
-     * @private
-     */
     _onSuccessfulLanding(platform) {
-        // 增加分数
         score.add(GameConfig.game.scorePerJump);
-
-        // 更新当前平台索引
         this.currentPlatformIndex++;
-
-        // 取消当前平台高亮
         platform.setHighlighted(false);
 
-        // 生成新平台
         const newPlatform = createNextPlatform(platform, this.groundY);
         newPlatform.setHighlighted(true);
         this.platforms.push(newPlatform);
 
-        // 移除过远的旧平台
-        while (this.platforms.length > 0 &&
-               this.platforms[0].right < this.cameraX - 100) {
+        const padding = GameConfig.game.cleanupPadding;
+        while (this.platforms.length > 2 &&
+               this.platforms[0].right < this.cameraX - padding) {
             this.platforms.shift();
             this.currentPlatformIndex--;
         }
-
-        // 显示得分提示
-        toast.success(`+${GameConfig.game.scorePerJump} 分！`, 1000);
     }
 
-    /**
-     * 检测游戏结束
-     * @private
-     */
     _checkGameOver() {
-        // 检测是否掉落
+        if (!this.player) return;
         if (this.player.state === PlayerState.FALLING &&
             checkPlayerFallen(this.player, this.groundY, this.height)) {
             this._gameOver();
         }
     }
 
-    /**
-     * 游戏结束
-     * @private
-     */
     _gameOver() {
-        // 停止游戏循环
+        this._sessionId++;
         this.state = GameState.GAME_OVER;
+        this.isPointerDown = false;
+        this._activePointerSession = -1;
+
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
         }
+        this._hidePowerBar();
 
-        // 更新最终得分
+        if (this.player) {
+            this.player.die();
+        }
+
         const isNewRecord = score.updateFinalScore();
 
-        // 显示游戏结束界面
         removeClass(this.gameOverOverlay, 'game-overlay--hidden');
-
-        // 更新状态徽章
         this._updateStatusBadge('游戏结束', 'gameover');
 
-        // 提示
         if (isNewRecord) {
             toast.success('新纪录！太棒了！', 3000);
         } else {
             toast.error('游戏结束', 2000);
         }
+
+        if (this.debugEnabled) this._updateDebug();
     }
 
-    /**
-     * 更新相机位置
-     * @private
-     */
     _updateCamera(deltaTime) {
-        // 相机跟随玩家
+        if (!this.player) return;
         this.targetCameraX = calculateCameraX(
             this.cameraX,
             this.player.x,
             this.width,
-            GameConfig.game.cameraSpeed
+            GameConfig.game.cameraSpeed,
+            GameConfig.game.cameraLookRatio
         );
-
-        // 平滑移动相机
-        this.cameraX += (this.targetCameraX - this.cameraX) * 0.1;
+        const followFactor = 1 - Math.pow(1 - GameConfig.game.cameraSpeed, deltaTime * 60);
+        this.cameraX += (this.targetCameraX - this.cameraX) * followFactor;
     }
 
-    /**
-     * 更新蓄力条
-     * @private
-     */
     _updatePowerBar() {
+        if (!this.player) return;
         if (this.player.state === PlayerState.CHARGING) {
             const percent = this.player.getPowerPercent();
             if (this.powerBarFill) {
@@ -415,68 +487,40 @@ export class Game {
         }
     }
 
-    /**
-     * 绘制游戏画面
-     * @private
-     */
     _draw() {
-        // 清空画布
         this.ctx.clearRect(0, 0, this.width, this.height);
-
-        // 绘制背景
         this._drawBackground();
 
-        // 绘制平台
         this.platforms.forEach(platform => {
             platform.draw(this.ctx, this.cameraX);
         });
 
-        // 绘制玩家
         if (this.player) {
             this.player.draw(this.ctx, this.cameraX);
         }
     }
 
-    /**
-     * 绘制背景
-     * @private
-     */
     _drawBackground() {
-        // 创建渐变
         const gradient = this.ctx.createLinearGradient(0, 0, this.width, this.height);
         gradient.addColorStop(0, GameConfig.canvas.backgroundGradient.start);
         gradient.addColorStop(1, GameConfig.canvas.backgroundGradient.end);
-
         this.ctx.fillStyle = gradient;
         this.ctx.fillRect(0, 0, this.width, this.height);
-
-        // 绘制装饰性云朵
         this._drawClouds();
     }
 
-    /**
-     * 绘制星星装饰
-     * @private
-     */
     _drawClouds() {
-        // 绘制星星
         const stars = [
-            { x: 50, y: 40, r: 2, alpha: 0.8 },
-            { x: 120, y: 80, r: 1.5, alpha: 0.6 },
-            { x: 200, y: 30, r: 2.5, alpha: 0.9 },
-            { x: 280, y: 100, r: 1, alpha: 0.5 },
-            { x: 350, y: 50, r: 2, alpha: 0.7 },
-            { x: 420, y: 120, r: 1.5, alpha: 0.6 },
-            { x: 500, y: 35, r: 2, alpha: 0.8 },
-            { x: 580, y: 90, r: 1, alpha: 0.5 },
-            { x: 650, y: 60, r: 2.5, alpha: 0.9 },
-            { x: 720, y: 110, r: 1.5, alpha: 0.6 },
-            { x: 800, y: 45, r: 2, alpha: 0.7 },
-            { x: 880, y: 85, r: 1, alpha: 0.5 },
+            { x: 50, y: 40, r: 2, alpha: 0.8 }, { x: 120, y: 80, r: 1.5, alpha: 0.6 },
+            { x: 200, y: 30, r: 2.5, alpha: 0.9 }, { x: 280, y: 100, r: 1, alpha: 0.5 },
+            { x: 350, y: 50, r: 2, alpha: 0.7 }, { x: 420, y: 120, r: 1.5, alpha: 0.6 },
+            { x: 500, y: 35, r: 2, alpha: 0.8 }, { x: 580, y: 90, r: 1, alpha: 0.5 },
+            { x: 650, y: 60, r: 2.5, alpha: 0.9 }, { x: 720, y: 110, r: 1.5, alpha: 0.6 },
+            { x: 800, y: 45, r: 2, alpha: 0.7 }, { x: 880, y: 85, r: 1, alpha: 0.5 }
         ];
-
         stars.forEach(star => {
-            const offsetX = ((star.x - this.cameraX * 0.05) % (this.width + 200) + this.width + 200) % (this.width + 200) - 100;
+            const span = this.width + 200;
+            const offsetX = ((star.x - this.cameraX * 0.05) % span + span) % span - 100;
             this.ctx.fillStyle = `rgba(255, 255, 255, ${star.alpha})`;
             this.ctx.beginPath();
             this.ctx.arc(offsetX, star.y, star.r, 0, Math.PI * 2);
@@ -484,89 +528,112 @@ export class Game {
         });
     }
 
-    /**
-     * 更新状态徽章
-     * @private
-     */
+    _updateDebug() {
+        if (!this.debugEl || !this.player) return;
+        const dbg = this.player.getDebugInfo();
+        const target = this.platforms[this.currentPlatformIndex + 1];
+        const targetInfo = target
+            ? `idx=${this.currentPlatformIndex + 1} range=[${target.left.toFixed(0)},${target.right.toFixed(0)}]`
+            : 'none';
+        const lr = this.player.landingResult;
+        const lrStr = lr ? ` overlap=${lr.overlap}` : '';
+        this.debugEl.textContent =
+            `state=${this.state} sess=${this._sessionId}\n` +
+            `player=${dbg.state} pos=(${dbg.x},${dbg.y}) v=(${dbg.vx},${dbg.vy})\n` +
+            `power=${dbg.power}(${dbg.powerPct}) charge=${dbg.chargeDur}\n` +
+            `lastJump vx=${dbg.lastJumpVx} vy=${dbg.lastJumpVy}\n` +
+            `cameraX=${this.cameraX.toFixed(1)} target=${targetInfo}${lrStr}\n` +
+            `platforms=${this.platforms.length} score=${score.score} best=${score.bestScore}`;
+    }
+
     _updateStatusBadge(text, type = '') {
         if (!this.gameStatusBadge) return;
-
         setText(this.gameStatusBadge, text);
-
-        // 移除所有状态类
         removeClass(this.gameStatusBadge, 'status-badge--playing', 'status-badge--gameover');
-
-        // 添加对应状态类
         if (type) {
             addClass(this.gameStatusBadge, `status-badge--${type}`);
         }
     }
 
-    /**
-     * 返回首页
-     */
     backToHome() {
-        // 停止游戏
+        this._sessionId++;
+
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
         }
+        this.isPointerDown = false;
+        this._activePointerSession = -1;
+        this._hidePowerBar();
+        if (this.player) this.player.cancelCharging();
 
-        // 重置状态
         this.state = GameState.IDLE;
         this._updateStatusBadge('等待开始');
-
-        // 显示开始界面
         removeClass(this.startOverlay, 'game-overlay--hidden');
         addClass(this.gameOverOverlay, 'game-overlay--hidden');
-
-        // 重置分数显示
+        if (this._pauseOverlay) addClass(this._pauseOverlay, 'game-overlay--hidden');
         score.reset();
-
-        // 清空画布
         this._drawBackground();
     }
 
-    /**
-     * 暂停游戏
-     */
     pause() {
         if (this.state !== GameState.PLAYING) return;
+
+        if (this.player && this.player.state === PlayerState.CHARGING) {
+            this.player.cancelCharging();
+            this.isPointerDown = false;
+            this._activePointerSession = -1;
+        }
+        this._hidePowerBar();
 
         this.state = GameState.PAUSED;
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
         }
-
         this._updateStatusBadge('已暂停');
-        toast.info('游戏已暂停', 1500);
+        if (this._pauseOverlay) removeClass(this._pauseOverlay, 'game-overlay--hidden');
+        if (this.debugEnabled) this._updateDebug();
     }
 
-    /**
-     * 继续游戏
-     */
     resume() {
         if (this.state !== GameState.PAUSED) return;
+
+        if (this._pauseOverlay) addClass(this._pauseOverlay, 'game-overlay--hidden');
 
         this.state = GameState.PLAYING;
         this._updateStatusBadge('游戏中', 'playing');
         this.lastTime = performance.now();
-        this._gameLoop();
 
-        toast.info('游戏继续', 1000);
+        const mySession = this._sessionId;
+        this._gameLoop(mySession);
     }
 
-    /**
-     * 销毁游戏实例
-     */
     destroy() {
+        this._sessionId++;
+
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
+            this.animationId = null;
         }
 
-        // 移除事件监听器
-        window.removeEventListener('resize', this._resizeCanvas);
+        this.canvas.removeEventListener('mousedown', this._bound.onMouseDown);
+        this.canvas.removeEventListener('mouseup', this._bound.onMouseUp);
+        this.canvas.removeEventListener('touchstart', this._bound.onTouchStart);
+        this.canvas.removeEventListener('touchend', this._bound.onTouchEnd);
+        this.canvas.removeEventListener('touchcancel', this._bound.onTouchCancel);
+        this.canvas.removeEventListener('contextmenu', this._bound.onContextMenu);
+        window.removeEventListener('mouseup', this._bound.onWindowMouseUp);
+        window.removeEventListener('blur', this._bound.onVisibilityChange);
+        document.removeEventListener('visibilitychange', this._bound.onVisibilityChange);
+        window.removeEventListener('resize', this._bound.onResize);
+
+        if (this.debugEl && this.debugEl.parentNode) {
+            this.debugEl.parentNode.removeChild(this.debugEl);
+        }
+        if (this._pauseOverlay && this._pauseOverlay.parentNode) {
+            this._pauseOverlay.parentNode.removeChild(this._pauseOverlay);
+        }
     }
 }
 

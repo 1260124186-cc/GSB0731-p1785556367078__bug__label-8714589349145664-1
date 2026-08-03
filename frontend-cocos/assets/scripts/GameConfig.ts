@@ -2,120 +2,91 @@
  * 游戏配置
  * Game Configuration
  *
- * @author Jump Game Team
- * @description 集中管理游戏的所有配置参数
+ * 所有玩法数值与 Web 版（frontend-admin）基准值完全相同：
+ * - minPower=50, maxPower=300, chargeSpeed=200
+ * - jumpSpeed=600, gravity=-1500（Cocos Y轴向上为正）
+ * - jumpMultiplier=1.2
+ * - 平台宽度 60-120，间距 80-200
+ * - 落地边缘容差 4px，最小重叠比例 0.25
+ * 坐标系差异（Web 左上角原点 / Cocos 中心原点）不影响数值口径。
  */
 
 import { Color } from 'cc';
 
 /**
- * 平台配置
+ * 平台配置（与 Web 基准值完全一致）
  */
 export const PlatformConfig = {
-    /** 平台最小宽度 */
-    minWidth: 80,
-    /** 平台最大宽度 */
-    maxWidth: 150,
-    /** 平台高度 */
+    minWidth: 60,
+    maxWidth: 120,
     height: 20,
-    /** 平台之间最小间距 */
-    minGap: 100,
-    /** 平台之间最大间距 */
+    minGap: 80,
     maxGap: 200,
-    /** 平台默认颜色 */
     color: new Color(103, 194, 58, 255),
-    /** 平台高亮颜色（目标平台） */
     highlightColor: new Color(121, 187, 255, 255)
 };
 
 /**
- * 玩家配置
+ * 玩家配置（与 Web 基准值完全一致）
  */
 export const PlayerConfig = {
-    /** 玩家宽度 */
-    width: 40,
-    /** 玩家高度 */
-    height: 60,
-    /** 玩家颜色 */
+    width: 30,
+    height: 40,
     color: new Color(64, 158, 255, 255),
-    /** 最小跳跃力度 */
-    minJumpForce: 300,
-    /** 最大跳跃力度 */
-    maxJumpForce: 800,
-    /** 蓄力速度 */
-    chargeSpeed: 500,
-    /** 重力加速度 */
-    gravity: -1500
+    minPower: 50,
+    maxPower: 300,
+    chargeSpeed: 200,
+    jumpMultiplier: 1.2,
+    jumpSpeed: 600,
+    gravity: -1500,
+    squashFactor: 0.3,
+    landSquash: 0.8,
+    landRecoverTime: 0.15
 };
 
 /**
  * 游戏全局配置
  */
 export const GameSettings = {
-    /** 地面Y坐标（世界坐标） */
     groundY: 400,
-    /** 每次成功跳跃得分 */
     scorePerJump: 1,
-    /** 画布宽度 */
     canvasWidth: 960,
-    /** 画布高度 */
     canvasHeight: 640,
-    /** 相机初始X偏移 */
-    cameraOffsetX: 200,
-    /** 平台清理阈值（相机左侧多少像素外清理） */
-    platformCleanupThreshold: 100
+    cameraLookRatio: 1 / 3,
+    cameraOffsetX: 960 / 3,
+    cameraSmoothSpeed: 0.1,
+    platformCleanupThreshold: 100,
+    landingMinOverlapRatio: 0.25,
+    landingEdgeGrace: 4
 };
 
 /**
  * UI 配置
  */
 export const UIConfig = {
-    /** 主色调 */
     primaryColor: new Color(64, 158, 255, 255),
-    /** 成功色 */
     successColor: new Color(103, 194, 58, 255),
-    /** 警告色 */
     warningColor: new Color(230, 162, 60, 255),
-    /** 危险色 */
     dangerColor: new Color(245, 108, 108, 255),
-    /** 背景遮罩色 */
     overlayColor: new Color(0, 0, 0, 180),
-    /** 深色遮罩 */
     darkOverlayColor: new Color(0, 0, 0, 200),
-    /** 白色 */
     whiteColor: new Color(255, 255, 255, 255),
-    /** 灰色文字 */
     grayTextColor: new Color(150, 150, 150, 255),
-    /** 浅灰色文字 */
     lightGrayColor: new Color(200, 200, 200, 255),
-    /** 卡片背景色 */
     cardBgColor: new Color(64, 158, 255, 50),
-    /** 警告卡片背景色 */
     warningCardBgColor: new Color(230, 162, 60, 50),
-    /** 深色背景 */
     darkBgColor: new Color(50, 50, 50, 200)
 };
 
-/**
- * 游戏状态枚举
- */
 export enum GameState {
-    /** 空闲状态（开始界面） */
     IDLE = 'idle',
-    /** 游戏进行中 */
     PLAYING = 'playing',
-    /** 蓄力中 */
     CHARGING = 'charging',
-    /** 跳跃中 */
     JUMPING = 'jumping',
-    /** 游戏结束 */
+    PAUSED = 'paused',
     GAME_OVER = 'gameover'
 }
 
-/**
- * 本地存储键名
- */
 export const StorageKeys = {
-    /** 最高分存储键 */
     bestScore: 'jumpGame_bestScore'
 };
