@@ -48,10 +48,8 @@ export class Player {
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
 
-        // 蓄力相关
+        // 蓄力相关（power 为 0~1 的蓄力比例）
         this.power = 0;
-        this.maxPower = GameConfig.power.maxPower;
-        this.chargeSpeed = GameConfig.power.chargeSpeed;
 
         // 视觉效果
         this.squash = 1; // 压缩比例（1为正常，<1为压缩）
@@ -130,11 +128,25 @@ export class Player {
     updateCharging(deltaTime) {
         if (this.state !== PlayerState.CHARGING) return;
 
-        this.power = clamp(this.power + this.chargeSpeed * deltaTime, 0, this.maxPower);
+        this.power = clamp(this.power + deltaTime / GameConfig.power.chargeTime, 0, 1);
 
         // 蓄力压缩效果
-        const powerRatio = this.power / this.maxPower;
-        this.squash = 1 - powerRatio * GameConfig.player.squashFactor;
+        this.squash = 1 - this.power * GameConfig.player.squashFactor;
+    }
+
+    /**
+     * 取消蓄力（鼠标移出画布、触摸取消、暂停等场景），不触发跳跃
+     */
+    cancelCharging() {
+        if (this.state !== PlayerState.CHARGING) return;
+
+        this.state = PlayerState.IDLE;
+        this.power = 0;
+        this.squash = 1;
+
+        if (GameConfig.debug) {
+            console.log('[Player] Charging cancelled');
+        }
     }
 
     /**
@@ -149,21 +161,23 @@ export class Player {
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
 
-        // 根据蓄力计算跳跃速度
-        const minPower = GameConfig.power.minPower;
-        const effectivePower = Math.max(this.power, minPower);
+        // 蓄力比例 -> 水平跳跃距离（线性，与 Cocos 版一致）
+        const ratio = clamp(this.power, 0, 1);
+        const distance = GameConfig.power.minJumpDistance +
+            ratio * (GameConfig.power.maxJumpDistance - GameConfig.power.minJumpDistance);
 
-        // 水平速度
-        this.velocityX = effectivePower * GameConfig.power.jumpMultiplier;
-
-        // 垂直速度（负值向上）
+        // 竖直初速度与重力固定 -> 飞行时间固定，水平速度 = 距离 / 飞行时间
+        const flightTime = 2 * GameConfig.physics.jumpSpeed / GameConfig.physics.gravity;
+        this.velocityX = distance / flightTime;
         this.velocityY = -GameConfig.physics.jumpSpeed;
 
         // 重置视觉效果
         this.squash = 1;
         this.power = 0;
 
-        console.log(`[Player] Jump started: vx=${this.velocityX.toFixed(2)}, vy=${this.velocityY.toFixed(2)}`);
+        if (GameConfig.debug) {
+            console.log(`[Player] Jump: ratio=${ratio.toFixed(2)}, distance=${distance.toFixed(0)}, vx=${this.velocityX.toFixed(1)}, flightTime=${flightTime.toFixed(2)}s`);
+        }
     }
 
     /**
@@ -220,18 +234,25 @@ export class Player {
             if (!this.hasReachedPlatformLevel) {
                 this.hasReachedPlatformLevel = true;
 
-                // 检查当前水平位置是否在平台范围内
-                const isInRange = this.x >= platform.left && this.x <= platform.right;
+                // 水平重叠 >= 30% 身宽判定为踩中（与 Platform.isLandedOn 及 Cocos 版一致）
+                const overlapLeft = Math.max(platform.left, this.left);
+                const overlapRight = Math.min(platform.right, this.right);
+                const overlap = overlapRight - overlapLeft;
+                const isInRange = overlap >= this.width * 0.3;
 
                 if (isInRange) {
                     // 在平台范围内，可以落地
                     this.landingCheckState = LandingCheckState.CAN_LAND;
-                    console.log(`[Player] Landing approved: x=${this.x.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    if (GameConfig.debug) {
+                        console.log(`[Player] Landing approved: x=${this.x.toFixed(0)}, overlap=${overlap.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    }
                     return true;
                 } else {
                     // 不在平台范围内，标记为错过
                     this.landingCheckState = LandingCheckState.MISSED;
-                    console.log(`[Player] Landing denied (missed): x=${this.x.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    if (GameConfig.debug) {
+                        console.log(`[Player] Landing denied (missed): x=${this.x.toFixed(0)}, overlap=${overlap.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    }
                     return false;
                 }
             }
@@ -255,7 +276,9 @@ export class Player {
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
 
-        console.log(`[Player] Landed at y=${groundY.toFixed(0)}`);
+        if (GameConfig.debug) {
+            console.log(`[Player] Landed at y=${groundY.toFixed(0)}`);
+        }
 
         // 落地压缩效果
         this.squash = 0.8;
@@ -272,7 +295,9 @@ export class Player {
      */
     die() {
         this.state = PlayerState.DEAD;
-        console.log(`[Player] Died at position (${this.x.toFixed(0)}, ${this.y.toFixed(0)})`);
+        if (GameConfig.debug) {
+            console.log(`[Player] Died at position (${this.x.toFixed(0)}, ${this.y.toFixed(0)})`);
+        }
     }
 
     /**
@@ -299,7 +324,7 @@ export class Player {
      * @returns {number}
      */
     getPowerPercent() {
-        return (this.power / this.maxPower) * 100;
+        return this.power * 100;
     }
 
     /**
@@ -384,7 +409,7 @@ export class Player {
         }
 
         // 蓄力时绘制汗珠效果
-        if (this.state === PlayerState.CHARGING && this.power > this.maxPower * 0.5) {
+        if (this.state === PlayerState.CHARGING && this.power > 0.5) {
             ctx.fillStyle = 'rgba(64, 158, 255, 0.6)';
             ctx.beginPath();
             ctx.arc(bodyWidth / 2 + 4, -bodyHeight / 4, 3, 0, Math.PI * 2);

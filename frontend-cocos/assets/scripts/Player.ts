@@ -44,12 +44,10 @@ export class Player {
     public readonly width: number = PlayerConfig.width;
     /** 玩家高度 */
     public readonly height: number = PlayerConfig.height;
-    /** 蓄力值 */
+    /** 蓄力比例 (0~1) */
     public power: number = 0;
     /** 是否正在跳跃 */
     public isJumping: boolean = false;
-    /** 原始Y轴缩放（蓄力压缩恢复用） */
-    public originalScaleY: number = 1;
     /** 落地状态 */
     private landingState: LandingState = LandingState.IN_AIR;
     /** 记录穿过平台高度时是否在平台范围内 */
@@ -111,34 +109,45 @@ export class Player {
      * @returns 当前蓄力比例 (0-1)
      */
     updateCharging(deltaTime: number): number {
-        const maxPower = PlayerConfig.maxJumpForce - PlayerConfig.minJumpForce;
         const previousPower = this.power;
-        this.power = Math.min(this.power + PlayerConfig.chargeSpeed * deltaTime, maxPower);
+        this.power = Math.min(this.power + deltaTime / PlayerConfig.chargeTime, 1);
 
         // 计算压缩效果
-        const powerRatio = this.power / maxPower;
-        const squashRatio = powerRatio * 0.3;
-        const newScaleY = this.originalScaleY * (1 - squashRatio);
-        this.node.setScale(1 + squashRatio * 0.3, newScaleY, 1);
+        const squashRatio = this.power * 0.3;
+        this.node.setScale(1 + squashRatio * 0.3, 1 - squashRatio, 1);
 
         // 每达到25%记录一次日志
-        const prevPercent = Math.floor((previousPower / maxPower) * 4);
-        const currPercent = Math.floor(powerRatio * 4);
+        const prevPercent = Math.floor(previousPower * 4);
+        const currPercent = Math.floor(this.power * 4);
         if (currPercent > prevPercent) {
-            logger.debug(`Charging: ${(powerRatio * 100).toFixed(0)}%`);
+            logger.debug(`Charging: ${(this.power * 100).toFixed(0)}%`);
         }
 
-        return powerRatio;
+        return this.power;
+    }
+
+    /**
+     * 取消蓄力（触摸取消等场景），不触发跳跃
+     */
+    cancelCharging(): void {
+        this.power = 0;
+        this.node.setScale(1, 1, 1);
+        logger.debug('Charging cancelled');
     }
 
     /**
      * 开始跳跃
      */
     jump(): void {
-        // 计算跳跃力度
-        const jumpForce = PlayerConfig.minJumpForce + this.power;
-        this.vx = jumpForce * 0.8;
-        this.vy = jumpForce * 0.6;
+        // 蓄力比例 -> 水平跳跃距离（线性，与 Web 版一致）
+        const ratio = this.power;
+        const distance = PlayerConfig.minJumpDistance +
+            ratio * (PlayerConfig.maxJumpDistance - PlayerConfig.minJumpDistance);
+
+        // 竖直初速度与重力固定 -> 飞行时间固定，水平速度 = 距离 / 飞行时间
+        const flightTime = 2 * PlayerConfig.jumpSpeed / Math.abs(PlayerConfig.gravity);
+        this.vx = distance / flightTime;
+        this.vy = PlayerConfig.jumpSpeed;
         this.isJumping = true;
 
         // 重置落地检测状态
@@ -147,14 +156,14 @@ export class Player {
         this.hasCrossedPlatformLevel = false;
 
         logger.event('JUMP', {
-            power: this.power.toFixed(2),
-            jumpForce: jumpForce.toFixed(2),
-            vx: this.vx.toFixed(2),
-            vy: this.vy.toFixed(2)
+            power: ratio.toFixed(2),
+            distance: distance.toFixed(0),
+            vx: this.vx.toFixed(1),
+            vy: this.vy.toFixed(1)
         });
 
         // 恢复缩放
-        this.node.setScale(1, this.originalScaleY, 1);
+        this.node.setScale(1, 1, 1);
         this.power = 0;
     }
 
@@ -234,20 +243,23 @@ export class Player {
             if (!this.hasCrossedPlatformLevel) {
                 this.hasCrossedPlatformLevel = true;
 
-                // 检查当前水平位置是否在平台范围内
-                const isInRange = this.centerX >= platform.left && this.centerX <= platform.right;
+                // 水平重叠 >= 30% 身宽判定为踩中（与 Web 版一致，避免边缘踩台被判失败）
+                const overlapLeft = Math.max(platform.left, this.left);
+                const overlapRight = Math.min(platform.right, this.right);
+                const overlap = overlapRight - overlapLeft;
+                const isInRange = overlap >= this.width * 0.3;
 
                 if (isInRange) {
                     // 在平台范围内，可以落地
                     this.landingState = LandingState.CAN_LAND;
                     this.wasInPlatformRangeAtCrossing = true;
-                    logger.debug(`Landing approved: playerX=${this.centerX.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    logger.debug(`Landing approved: playerX=${this.centerX.toFixed(0)}, overlap=${overlap.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return true;
                 } else {
                     // 不在平台范围内，标记为错过
                     this.landingState = LandingState.MISSED;
                     this.wasInPlatformRangeAtCrossing = false;
-                    logger.debug(`Landing denied (missed): playerX=${this.centerX.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    logger.debug(`Landing denied (missed): playerX=${this.centerX.toFixed(0)}, overlap=${overlap.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return false;
                 }
             }
@@ -257,11 +269,11 @@ export class Player {
     }
 
     /**
-     * 检测是否掉落出屏幕
+     * 检测是否掉落出屏幕（玩家底部低于屏幕底部 50px，与 Web 版一致）
      * @returns 是否掉落
      */
     isFallen(): boolean {
-        const fallen = this.y < 0;
+        const fallen = this.bottom < -50;
         if (fallen) {
             logger.warning(`Player fallen! Position: (${this.x.toFixed(0)}, ${this.y.toFixed(0)}), Velocity: (${this.vx.toFixed(0)}, ${this.vy.toFixed(0)})`);
         }
@@ -282,7 +294,6 @@ export class Player {
      */
     resetCharging(): void {
         this.power = 0;
-        this.originalScaleY = this.node.scale.y;
         logger.debug('Charging reset');
     }
 

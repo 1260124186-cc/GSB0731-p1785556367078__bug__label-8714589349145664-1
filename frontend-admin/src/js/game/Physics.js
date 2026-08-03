@@ -98,21 +98,15 @@ export function calculateLandingX(startX, startY, velocityX, velocityY, targetY,
 
 /**
  * 预测跳跃距离
- * @param {number} power 蓄力值
+ * @param {number} power 蓄力比例 (0~1)
  * @returns {number} 预测距离
  */
 export function predictJumpDistance(power) {
-    const minPower = GameConfig.power.minPower;
-    const effectivePower = Math.max(power, minPower);
-    
-    const velocityX = effectivePower * GameConfig.power.jumpMultiplier;
-    const velocityY = -GameConfig.physics.jumpSpeed;
-    const gravity = GameConfig.physics.gravity;
-    
-    // 计算总飞行时间（到达同一高度）
-    const flightTime = -2 * velocityY / gravity;
-    
-    return velocityX * flightTime;
+    const ratio = Math.min(Math.max(power, 0), 1);
+
+    // 与 Player.jump 同一模型：距离随蓄力比例线性增长
+    return GameConfig.power.minJumpDistance +
+        ratio * (GameConfig.power.maxJumpDistance - GameConfig.power.minJumpDistance);
 }
 
 /**

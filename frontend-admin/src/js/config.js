@@ -13,12 +13,12 @@ export const GameConfig = {
         }
     },
 
-    // 平台设置
+    // 平台设置（与 Cocos 版同一组基准值：世界几何固定，不随画布缩放）
     platform: {
-        minWidth: 60,       // 最小宽度
-        maxWidth: 120,      // 最大宽度
+        minWidth: 80,       // 最小宽度
+        maxWidth: 150,      // 最大宽度
         height: 20,         // 高度
-        minGap: 80,         // 最小间距
+        minGap: 100,        // 最小间距
         maxGap: 200,        // 最大间距
         color: '#67c23a',   // 平台颜色
         borderColor: '#5daf34', // 边框颜色
@@ -29,10 +29,10 @@ export const GameConfig = {
         shadowOffsetY: 4
     },
 
-    // 玩家设置
+    // 玩家设置（与 Cocos 版同一组基准值）
     player: {
-        width: 30,          // 宽度
-        height: 40,         // 高度
+        width: 40,          // 宽度
+        height: 60,         // 高度
         color: '#409eff',   // 颜色
         borderColor: '#337ecc',
         eyeColor: '#ffffff',
@@ -44,12 +44,11 @@ export const GameConfig = {
         jumpHeight: 150     // 跳跃高度
     },
 
-    // 蓄力设置
+    // 蓄力设置（与 Cocos 版同一组基准值：固定竖直初速度，水平距离随蓄力比例线性增长）
     power: {
-        minPower: 50,       // 最小蓄力值
-        maxPower: 300,      // 最大蓄力值
-        chargeSpeed: 200,   // 蓄力速度（单位/秒）
-        jumpMultiplier: 1.2 // 跳跃距离倍数
+        chargeTime: 1.2,        // 蓄满所需时间（秒）
+        minJumpDistance: 60,    // 轻点时的最小跳跃距离
+        maxJumpDistance: 350    // 蓄满时的最大跳跃距离（恰好够到最远平台中心）
     },
 
     // 物理设置
@@ -62,10 +61,13 @@ export const GameConfig = {
     // 游戏设置
     game: {
         groundY: 0.7,       // 地面位置（相对于画布高度）
-        cameraSpeed: 0.1,   // 相机跟随速度
+        cameraSpeed: 6,     // 相机跟随速度（每秒插值倍数，与 Cocos 版一致）
         scorePerJump: 1,    // 每次成功跳跃得分
         perfectBonus: 2     // 完美落地额外得分
     },
+
+    // 调试开关：URL 加 ?debug=1 开启，输出蓄力/起跳/落地/状态等诊断日志
+    debug: typeof location !== 'undefined' && new URLSearchParams(location.search).has('debug'),
 
     // 颜色主题
     colors: {
@@ -90,32 +92,5 @@ export const GameConfig = {
         bestScore: 'jumpGame_bestScore'
     }
 };
-
-/**
- * 根据画布尺寸调整配置
- * @param {number} canvasWidth 
- * @param {number} canvasHeight 
- */
-export function adjustConfig(canvasWidth, canvasHeight) {
-    const scale = Math.min(canvasWidth / 800, canvasHeight / 450);
-    
-    // 调整平台大小
-    GameConfig.platform.minWidth = Math.round(60 * scale);
-    GameConfig.platform.maxWidth = Math.round(120 * scale);
-    GameConfig.platform.height = Math.round(20 * scale);
-    GameConfig.platform.minGap = Math.round(80 * scale);
-    GameConfig.platform.maxGap = Math.round(200 * scale);
-    
-    // 调整玩家大小
-    GameConfig.player.width = Math.round(30 * scale);
-    GameConfig.player.height = Math.round(40 * scale);
-    GameConfig.player.jumpHeight = Math.round(150 * scale);
-    
-    // 调整蓄力参数
-    GameConfig.power.minPower = Math.round(50 * scale);
-    GameConfig.power.maxPower = Math.round(300 * scale);
-    
-    return GameConfig;
-}
 
 export default GameConfig;
