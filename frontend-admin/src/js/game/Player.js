@@ -71,6 +71,9 @@ export class Player {
 
         // 动画时间
         this.animationTime = 0;
+
+        // 落地压缩恢复计时器（秒），由游戏循环驱动，避免 setTimeout 在重开/销毁后污染新局
+        this.landRecoverTimer = 0;
     }
 
     /**
@@ -135,6 +138,16 @@ export class Player {
         // 蓄力压缩效果
         const powerRatio = this.power / this.maxPower;
         this.squash = 1 - powerRatio * GameConfig.player.squashFactor;
+    }
+
+    /**
+     * 中止蓄力（移出画布 / 触摸取消 / 失焦），回到静止状态，不起跳
+     */
+    cancelCharging() {
+        if (this.state !== PlayerState.CHARGING) return;
+        this.state = PlayerState.IDLE;
+        this.power = 0;
+        this.squash = 1;
     }
 
     /**
@@ -257,14 +270,24 @@ export class Player {
 
         console.log(`[Player] Landed at y=${groundY.toFixed(0)}`);
 
-        // 落地压缩效果
+        // 落地压缩效果，恢复由游戏循环驱动（见 updateLandRecover），避免游离的 setTimeout
         this.squash = 0.8;
-        setTimeout(() => {
+        this.landRecoverTimer = 0.15;
+    }
+
+    /**
+     * 更新落地压缩恢复（由游戏循环调用）
+     * @param {number} deltaTime 时间增量（秒）
+     */
+    updateLandRecover(deltaTime) {
+        if (this.state !== PlayerState.LANDED) return;
+
+        this.landRecoverTimer -= deltaTime;
+        if (this.landRecoverTimer <= 0) {
+            this.landRecoverTimer = 0;
             this.squash = 1;
-            if (this.state === PlayerState.LANDED) {
-                this.state = PlayerState.IDLE;
-            }
-        }, 150);
+            this.state = PlayerState.IDLE;
+        }
     }
 
     /**
@@ -292,6 +315,7 @@ export class Player {
         this.scale = 1;
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
+        this.landRecoverTimer = 0;
     }
 
     /**

@@ -21,7 +21,11 @@ class Score {
         // 分数状态
         this._score = 0;
         this._bestScore = this._loadBestScore();
-        
+        // 本局开始时的历史最高分，用于结束时正确判定“新纪录”（因最高分会实时刷新）
+        this._bestAtRoundStart = this._bestScore;
+        // 本局是否已超过开局时的历史最高分
+        this._isNewRecord = false;
+
         // 初始化显示
         this._updateDisplay();
     }
@@ -58,6 +62,16 @@ class Score {
      */
     add(points = 1) {
         this.score = this._score + points;
+        // 实时刷新最高分显示：当前分超过历史最高时状态栏同步显示，避免显示时机滞后
+        if (this._score > this._bestScore) {
+            this._bestScore = this._score;
+            this._saveBestScore();
+            this._updateDisplay();
+        }
+        // 记录本局是否已破开局时的历史最高分
+        if (this._score > this._bestAtRoundStart) {
+            this._isNewRecord = true;
+        }
     }
 
     /**
@@ -65,21 +79,24 @@ class Score {
      */
     reset() {
         this._score = 0;
+        // 记录本局开局时的历史最高分基准
+        this._bestAtRoundStart = this._bestScore;
+        this._isNewRecord = false;
         this._updateDisplay();
     }
 
     /**
      * 检查并更新最高分
-     * @returns {boolean} 是否创造新记录
+     * @returns {boolean} 是否创造新记录（相对本局开局时的历史最高分）
      */
     checkBestScore() {
+        // 最高分可能已在 add() 中实时更新，这里补一次兜底保存
         if (this._score > this._bestScore) {
             this._bestScore = this._score;
             this._saveBestScore();
             this._updateDisplay();
-            return true;
         }
-        return false;
+        return this._isNewRecord;
     }
 
     /**

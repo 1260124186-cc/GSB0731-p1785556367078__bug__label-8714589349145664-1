@@ -5,7 +5,7 @@
 
 import { GameConfig, adjustConfig } from '../config.js';
 import { Platform, createNextPlatform } from './Platform.js';
-import { Player, PlayerState } from './Player.js';
+import { Player, PlayerState, LandingCheckState } from './Player.js';
 import { checkLandingOnPlatform, checkPlayerFallen, calculateCameraX } from './Physics.js';
 import { $id, addClass, removeClass, setText } from '../utils/dom.js';
 import { debounce } from '../utils/helpers.js';
@@ -55,8 +55,35 @@ export class Game {
         // 输入状态
         this.isPointerDown = false;
 
+        // 空中期间累积的地面高度变化，落地后一次性补偿，避免空中平移平台/角色
+        this._pendingGroundShift = 0;
+
+        // 轻量诊断：?debug=1 或按 D 键开启，叠加显示关键运行数据
+        this.debug = /[?&]debug=1\b/.test(window.location.search);
+        this.diag = {
+            chargeStartTime: 0,   // 本次蓄力开始时间戳
+            lastChargeMs: 0,      // 上次蓄力时长（ms）
+            lastJumpVx: 0,        // 上次起跳水平速度
+            lastJumpVy: 0,        // 上次起跳垂直速度
+            lastResult: '-',      // 上次落地判定结果
+            lastLandDx: 0         // 上次落点相对目标平台中心的偏移
+        };
+
         // 初始化
         this._init();
+    }
+
+    /**
+     * 切换诊断浮层显示
+     */
+    toggleDebug() {
+        this.debug = !this.debug;
+        // 非运行态时手动重绘一次，让浮层即时显示/消失
+        if (this.state === GameState.IDLE) {
+            this._drawBackground();
+        } else if (this.state !== GameState.PLAYING) {
+            this._draw();
+        }
     }
 
     /**
@@ -64,11 +91,14 @@ export class Game {
      * @private
      */
     _init() {
+        // 保存 resize 处理器引用，便于销毁时移除（debounce 包装必须持有同一引用）
+        this._resizeHandler = debounce(() => this._resizeCanvas(), 200);
+
         // 设置 Canvas 尺寸
         this._resizeCanvas();
 
         // 监听窗口大小变化
-        window.addEventListener('resize', debounce(() => this._resizeCanvas(), 200));
+        window.addEventListener('resize', this._resizeHandler);
 
         // 绑定输入事件
         this._bindInputEvents();
@@ -88,26 +118,37 @@ export class Game {
         const wrapper = this.canvas.parentElement;
         const rect = wrapper.getBoundingClientRect();
 
-        // 设置 Canvas 实际尺寸
-        this.canvas.width = rect.width * window.devicePixelRatio;
-        this.canvas.height = rect.height * window.devicePixelRatio;
+        // 宽高为 0 时（如容器隐藏）跳过，避免除零与错误缩放
+        if (rect.width === 0 || rect.height === 0) return;
+
+        const dpr = window.devicePixelRatio || 1;
+
+        // 设置 Canvas 实际像素尺寸
+        this.canvas.width = Math.round(rect.width * dpr);
+        this.canvas.height = Math.round(rect.height * dpr);
 
         // 设置 CSS 尺寸
         this.canvas.style.width = rect.width + 'px';
         this.canvas.style.height = rect.height + 'px';
 
-        // 缩放上下文以匹配设备像素比
-        this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        // 用 setTransform 而非 scale，避免多次 resize 时缩放矩阵累积叠加
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        // 保存实际绘制尺寸
+        // 保存实际绘制尺寸（CSS 像素）
+        const prevGroundY = this.groundY;
         this.width = rect.width;
         this.height = rect.height;
 
         // 计算地面位置
         this.groundY = this.height * GameConfig.game.groundY;
 
-        // 调整游戏配置
+        // 调整游戏配置（仅影响后续新生成的平台/玩家尺寸，不改动已存在对象）
         adjustConfig(this.width, this.height);
+
+        // 若游戏进行中地面高度发生变化，同步已存在的平台与玩家 y，保持物理与画面一致
+        if (this.state !== GameState.IDLE && prevGroundY && this.groundY !== prevGroundY) {
+            this._applyGroundYShift(this.groundY - prevGroundY);
+        }
 
         // 如果游戏已开始，重新绘制
         if (this.state !== GameState.IDLE) {
@@ -118,27 +159,105 @@ export class Game {
     }
 
     /**
+     * 地面高度变化时同步场景 y 坐标，避免尺寸变化后物理与画面脱节。
+     * 关键：玩家处于空中（跳跃/下落）时，平台与玩家都不平移，
+     * 而是把地面变化量累积到 _pendingGroundShift，待落地后由 _flushPendingGroundShift 一次性补偿。
+     * 这样空中期间平台和角色的相对关系完全不变，跳跃轨迹与落点判定不被 resize 打断。
+     * @private
+     */
+    _applyGroundYShift(deltaY) {
+        const airborne = this.player &&
+            (this.player.state === PlayerState.JUMPING || this.player.state === PlayerState.FALLING);
+
+        if (airborne) {
+            // 空中：延迟到落地再统一对齐地面，期间不动平台/角色
+            this._pendingGroundShift += deltaY;
+            return;
+        }
+
+        // 站立态：平台与玩家一起跟随地面
+        this.platforms.forEach(p => { p.y += deltaY; });
+        if (this.player) {
+            this.player.y += deltaY;
+        }
+    }
+
+    /**
+     * 落地后补偿空中期间累积的地面高度变化：一次性把平台与玩家对齐到新地面。
+     * @private
+     */
+    _flushPendingGroundShift() {
+        if (!this._pendingGroundShift) return;
+
+        const deltaY = this._pendingGroundShift;
+        this._pendingGroundShift = 0;
+
+        this.platforms.forEach(p => { p.y += deltaY; });
+        if (this.player) {
+            this.player.y += deltaY;
+        }
+    }
+
+    /**
      * 绑定输入事件
      * @private
      */
     _bindInputEvents() {
-        // 鼠标事件
-        this.canvas.addEventListener('mousedown', (e) => this._onPointerDown(e));
-        this.canvas.addEventListener('mouseup', (e) => this._onPointerUp(e));
-        this.canvas.addEventListener('mouseleave', (e) => this._onPointerUp(e));
+        // 使用绑定引用，便于 destroy 时移除，避免监听泄漏
+        this._handlers = {
+            mousedown: (e) => this._onPointerDown(e),
+            mouseup: (e) => this._onPointerUp(e),
+            // 鼠标移出画布视为“取消蓄力”，而非松开起跳
+            mouseleave: (e) => this._onPointerCancel(e),
+            touchstart: (e) => { e.preventDefault(); this._onPointerDown(e); },
+            touchend: (e) => { e.preventDefault(); this._onPointerUp(e); },
+            // 触摸取消（来电、系统手势等）视为取消蓄力
+            touchcancel: (e) => this._onPointerCancel(e),
+            // 窗口失焦（切标签、alt-tab）取消蓄力，避免回到画面时蓄力条残留
+            blur: () => this._onPointerCancel(),
+            visibilitychange: () => { if (document.hidden) this._onPointerCancel(); }
+        };
 
-        // 触摸事件
-        this.canvas.addEventListener('touchstart', (e) => {
-            e.preventDefault();
-            this._onPointerDown(e);
-        }, { passive: false });
+        this.canvas.addEventListener('mousedown', this._handlers.mousedown);
+        this.canvas.addEventListener('mouseup', this._handlers.mouseup);
+        this.canvas.addEventListener('mouseleave', this._handlers.mouseleave);
+        this.canvas.addEventListener('touchstart', this._handlers.touchstart, { passive: false });
+        this.canvas.addEventListener('touchend', this._handlers.touchend, { passive: false });
+        this.canvas.addEventListener('touchcancel', this._handlers.touchcancel);
+        window.addEventListener('blur', this._handlers.blur);
+        document.addEventListener('visibilitychange', this._handlers.visibilitychange);
+    }
 
-        this.canvas.addEventListener('touchend', (e) => {
-            e.preventDefault();
-            this._onPointerUp(e);
-        }, { passive: false });
+    /**
+     * 移除输入事件监听
+     * @private
+     */
+    _unbindInputEvents() {
+        if (!this._handlers) return;
+        this.canvas.removeEventListener('mousedown', this._handlers.mousedown);
+        this.canvas.removeEventListener('mouseup', this._handlers.mouseup);
+        this.canvas.removeEventListener('mouseleave', this._handlers.mouseleave);
+        this.canvas.removeEventListener('touchstart', this._handlers.touchstart);
+        this.canvas.removeEventListener('touchend', this._handlers.touchend);
+        this.canvas.removeEventListener('touchcancel', this._handlers.touchcancel);
+        window.removeEventListener('blur', this._handlers.blur);
+        document.removeEventListener('visibilitychange', this._handlers.visibilitychange);
+        this._handlers = null;
+    }
 
-        this.canvas.addEventListener('touchcancel', (e) => this._onPointerUp(e));
+    /**
+     * 显示/隐藏蓄力条（集中管理，避免残留）
+     * @private
+     */
+    _setPowerBarVisible(visible) {
+        if (visible) {
+            addClass(this.powerBarContainer, 'power-bar-container--visible');
+        } else {
+            removeClass(this.powerBarContainer, 'power-bar-container--visible');
+            if (this.powerBarFill) {
+                this.powerBarFill.style.width = '0%';
+            }
+        }
     }
 
     /**
@@ -147,34 +266,55 @@ export class Game {
      */
     _onPointerDown(e) {
         if (this.state !== GameState.PLAYING) return;
+        if (!this.player) return;
+        // 仅在可蓄力的静止状态响应，空中/落地恢复中忽略旧输入
         if (this.player.state !== PlayerState.IDLE && this.player.state !== PlayerState.LANDED) return;
 
         this.isPointerDown = true;
         this.player.startCharging();
+        this.diag.chargeStartTime = performance.now();
 
         // 显示蓄力条
-        addClass(this.powerBarContainer, 'power-bar-container--visible');
+        this._setPowerBarVisible(true);
     }
 
     /**
-     * 指针抬起
+     * 指针抬起（松开 = 起跳）
      * @private
      */
     _onPointerUp(e) {
         if (!this.isPointerDown) return;
-        if (this.state !== GameState.PLAYING) return;
-
         this.isPointerDown = false;
+
+        // 隐藏蓄力条（无论如何都要清理，避免残留）
+        this._setPowerBarVisible(false);
+
+        if (this.state !== GameState.PLAYING || !this.player) return;
 
         if (this.player.state === PlayerState.CHARGING) {
             this.player.jump();
+            // 记录诊断数据：蓄力时长与起跳速度
+            this.diag.lastChargeMs = performance.now() - this.diag.chargeStartTime;
+            this.diag.lastJumpVx = this.player.velocityX;
+            this.diag.lastJumpVy = this.player.velocityY;
             toast.info('起跳!', 1000);
         }
+    }
+
+    /**
+     * 指针取消（移出画布 / 触摸取消 / 失焦）= 中止蓄力，不起跳
+     * @private
+     */
+    _onPointerCancel(e) {
+        if (!this.isPointerDown) return;
+        this.isPointerDown = false;
 
         // 隐藏蓄力条
-        removeClass(this.powerBarContainer, 'power-bar-container--visible');
-        if (this.powerBarFill) {
-            this.powerBarFill.style.width = '0%';
+        this._setPowerBarVisible(false);
+
+        // 中止蓄力，回到可再次蓄力的静止状态
+        if (this.player && this.player.state === PlayerState.CHARGING) {
+            this.player.cancelCharging();
         }
     }
 
@@ -182,6 +322,16 @@ export class Game {
      * 开始游戏
      */
     start() {
+        // 停止可能残留的上一轮循环（连开多局/游戏结束立即重开时避免双循环）
+        if (this.animationId) {
+            cancelAnimationFrame(this.animationId);
+            this.animationId = null;
+        }
+
+        // 清理输入残留
+        this.isPointerDown = false;
+        this._setPowerBarVisible(false);
+
         // 重置游戏状态
         this._resetGame();
 
@@ -211,6 +361,9 @@ export class Game {
         // 重置相机
         this.cameraX = 0;
         this.targetCameraX = 0;
+
+        // 清空空中地面补偿累积，避免上一局残留影响新局
+        this._pendingGroundShift = 0;
 
         // 创建平台
         this.platforms = [];
@@ -280,6 +433,8 @@ export class Game {
      * @private
      */
     _updatePlayer(deltaTime) {
+        if (!this.player) return;
+
         // 更新蓄力
         if (this.player.state === PlayerState.CHARGING) {
             this.player.updateCharging(deltaTime);
@@ -292,6 +447,9 @@ export class Game {
             // 检测落地
             this._checkLanding();
         }
+
+        // 落地压缩恢复（由循环时间驱动，替代 setTimeout）
+        this.player.updateLandRecover(deltaTime);
     }
 
     /**
@@ -309,8 +467,14 @@ export class Game {
         // 使用玩家自身的落地检测方法（包含状态机逻辑）
         if (this.player.canLandOnPlatform(targetPlatform)) {
             // 成功落地
+            this.diag.lastResult = '成功';
+            this.diag.lastLandDx = this.player.x - targetPlatform.centerX;
             this.player.land(targetPlatform.top);
             this._onSuccessfulLanding(targetPlatform);
+        } else if (this.player.landingCheckState === LandingCheckState.MISSED) {
+            // 已判定错过（诊断用）
+            this.diag.lastResult = '错过';
+            this.diag.lastLandDx = this.player.x - targetPlatform.centerX;
         }
     }
 
@@ -319,6 +483,10 @@ export class Game {
      * @private
      */
     _onSuccessfulLanding(platform) {
+        // 先补偿空中期间累积的地面高度变化，让已落地的平台与玩家对齐到新地面，
+        // 再基于当前 groundY 生成新平台，保证整场景 y 一致。
+        this._flushPendingGroundShift();
+
         // 增加分数
         score.add(GameConfig.game.scorePerJump);
 
@@ -333,8 +501,11 @@ export class Game {
         newPlatform.setHighlighted(true);
         this.platforms.push(newPlatform);
 
-        // 移除过远的旧平台
+        // 移除过远的旧平台。
+        // 仅回收当前所站平台之前（index < currentPlatformIndex）的平台，
+        // 绝不回收当前平台与目标平台，避免目标高亮/落地判定错位。
         while (this.platforms.length > 0 &&
+               this.currentPlatformIndex > 0 &&
                this.platforms[0].right < this.cameraX - 100) {
             this.platforms.shift();
             this.currentPlatformIndex--;
@@ -350,7 +521,8 @@ export class Game {
      */
     _checkGameOver() {
         // 检测是否掉落
-        if (this.player.state === PlayerState.FALLING &&
+        if (this.player &&
+            this.player.state === PlayerState.FALLING &&
             checkPlayerFallen(this.player, this.groundY, this.height)) {
             this._gameOver();
         }
@@ -367,6 +539,10 @@ export class Game {
             cancelAnimationFrame(this.animationId);
             this.animationId = null;
         }
+
+        // 清理输入残留，避免结束后仍响应旧输入或蓄力条残留
+        this.isPointerDown = false;
+        this._setPowerBarVisible(false);
 
         // 更新最终得分
         const isNewRecord = score.updateFinalScore();
@@ -390,16 +566,16 @@ export class Game {
      * @private
      */
     _updateCamera(deltaTime) {
-        // 相机跟随玩家
-        this.targetCameraX = calculateCameraX(
+        if (!this.player) return;
+
+        // 相机跟随玩家（calculateCameraX 内部已做一次 lerp，此处不再二次阻尼，避免跟随迟滞）
+        this.cameraX = calculateCameraX(
             this.cameraX,
             this.player.x,
             this.width,
             GameConfig.game.cameraSpeed
         );
-
-        // 平滑移动相机
-        this.cameraX += (this.targetCameraX - this.cameraX) * 0.1;
+        this.targetCameraX = this.cameraX;
     }
 
     /**
@@ -407,7 +583,7 @@ export class Game {
      * @private
      */
     _updatePowerBar() {
-        if (this.player.state === PlayerState.CHARGING) {
+        if (this.player && this.player.state === PlayerState.CHARGING) {
             const percent = this.player.getPowerPercent();
             if (this.powerBarFill) {
                 this.powerBarFill.style.width = percent + '%';
@@ -435,6 +611,49 @@ export class Game {
         if (this.player) {
             this.player.draw(this.ctx, this.cameraX);
         }
+
+        // 诊断浮层
+        if (this.debug) {
+            this._drawDebugOverlay();
+        }
+    }
+
+    /**
+     * 绘制轻量诊断浮层
+     * @private
+     */
+    _drawDebugOverlay() {
+        const p = this.player;
+        const lines = [
+            `状态: ${this.state}${p ? ' / ' + p.state : ''}`,
+            `平台索引: ${this.currentPlatformIndex}  平台数: ${this.platforms.length}`,
+            `蓄力时长: ${this.diag.lastChargeMs.toFixed(0)} ms`,
+            `起跳速度: vx=${this.diag.lastJumpVx.toFixed(0)} vy=${this.diag.lastJumpVy.toFixed(0)}`,
+            `上次落地: ${this.diag.lastResult}  落点偏移: ${this.diag.lastLandDx.toFixed(0)} px`,
+            `相机X: ${this.cameraX.toFixed(0)}  DPR: ${(window.devicePixelRatio || 1).toFixed(2)}`,
+            p ? `角色: x=${p.x.toFixed(0)} y=${p.y.toFixed(0)}` : '角色: -'
+        ];
+
+        this.ctx.save();
+        this.ctx.font = '12px Menlo, Consolas, monospace';
+        this.ctx.textBaseline = 'top';
+
+        const pad = 8;
+        const lineH = 16;
+        let maxW = 0;
+        lines.forEach(t => { maxW = Math.max(maxW, this.ctx.measureText(t).width); });
+
+        // 半透明背景板
+        this.ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        this.ctx.fillRect(8, 8, maxW + pad * 2, lines.length * lineH + pad * 2);
+
+        // 文本
+        this.ctx.fillStyle = '#67c23a';
+        lines.forEach((t, i) => {
+            this.ctx.fillText(t, 8 + pad, 8 + pad + i * lineH);
+        });
+
+        this.ctx.restore();
     }
 
     /**
@@ -512,6 +731,10 @@ export class Game {
             this.animationId = null;
         }
 
+        // 清理输入残留
+        this.isPointerDown = false;
+        this._setPowerBarVisible(false);
+
         // 重置状态
         this.state = GameState.IDLE;
         this._updateStatusBadge('等待开始');
@@ -539,6 +762,13 @@ export class Game {
             this.animationId = null;
         }
 
+        // 暂停时中止蓄力并清理输入，避免继续后蓄力条残留或误起跳
+        this.isPointerDown = false;
+        if (this.player && this.player.state === PlayerState.CHARGING) {
+            this.player.cancelCharging();
+        }
+        this._setPowerBarVisible(false);
+
         this._updateStatusBadge('已暂停');
         toast.info('游戏已暂停', 1500);
     }
@@ -549,8 +779,15 @@ export class Game {
     resume() {
         if (this.state !== GameState.PAUSED) return;
 
+        // 防御：避免残留循环导致继续后双循环
+        if (this.animationId) {
+            cancelAnimationFrame(this.animationId);
+            this.animationId = null;
+        }
+
         this.state = GameState.PLAYING;
         this._updateStatusBadge('游戏中', 'playing');
+        // 重置计时基准，避免暂停期间累积的大 deltaTime 造成跳变
         this.lastTime = performance.now();
         this._gameLoop();
 
@@ -563,10 +800,17 @@ export class Game {
     destroy() {
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);
+            this.animationId = null;
         }
 
-        // 移除事件监听器
-        window.removeEventListener('resize', this._resizeCanvas);
+        // 移除窗口 resize 监听（使用保存的同一引用才能成功移除）
+        if (this._resizeHandler) {
+            window.removeEventListener('resize', this._resizeHandler);
+            this._resizeHandler = null;
+        }
+
+        // 移除输入监听
+        this._unbindInputEvents();
     }
 }
 

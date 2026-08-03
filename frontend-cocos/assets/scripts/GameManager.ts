@@ -15,7 +15,11 @@ import {
     sys,
     EventTouch,
     Color,
-    Graphics
+    Graphics,
+    input,
+    Input,
+    EventKeyboard,
+    KeyCode
 } from 'cc';
 import { GameState, GameSettings, PlatformConfig, PlayerConfig, StorageKeys } from './GameConfig';
 import { Platform, PlatformFactory } from './Platform';
@@ -49,6 +53,25 @@ export class GameManager extends Component {
     private player: Player | null = null;
     private currentPlatformIndex: number = 0;
     private cameraX: number = 0;
+    // 暂停前的状态，用于恢复
+    private stateBeforePause: GameState = GameState.PLAYING;
+
+    // 相机跟随速度（每帧插值系数，与 Web cameraSpeed 对齐）
+    private readonly cameraFollowSpeed: number = 0.1;
+
+    // 轻量诊断：?debug=1 或按 D 键开启
+    private debugEnabled: boolean = false;
+    // window 失焦/可见性事件处理器引用（Web 平台），用于绑定与移除
+    private onWindowBlur: (() => void) | null = null;
+    private onVisibilityChange: (() => void) | null = null;
+    private diag = {
+        chargeStartMs: 0,   // 本次蓄力开始时间戳
+        lastChargeMs: 0,    // 上次蓄力时长
+        lastJumpVx: 0,      // 上次起跳水平速度
+        lastJumpVy: 0,      // 上次起跳垂直速度
+        lastResult: '-',    // 上次落地判定结果
+        lastLandDx: 0       // 上次落点相对目标平台中心的偏移
+    };
 
     // 常量
     private readonly canvasOffsetY: number = GameSettings.canvasHeight / 2;
@@ -59,6 +82,9 @@ export class GameManager extends Component {
         // 加载最高分
         this.loadBestScore();
 
+        // 检测 URL 调试参数（Web 平台）
+        this.detectDebugFlag();
+
         // 构建场景
         this.buildScene();
 
@@ -66,6 +92,63 @@ export class GameManager extends Component {
         this.bindInputEvents();
 
         logger.info('GameManager initialized successfully');
+    }
+
+    onDestroy(): void {
+        // 移除输入监听，避免泄漏
+        this.node.off(Node.EventType.TOUCH_START, this.onTouchStart, this);
+        this.node.off(Node.EventType.TOUCH_END, this.onTouchEnd, this);
+        this.node.off(Node.EventType.TOUCH_CANCEL, this.onTouchCancel, this);
+        input.off(Input.EventType.KEY_DOWN, this.onKeyDown, this);
+
+        // 移除 window 失焦/可见性监听
+        try {
+            if (typeof window !== 'undefined' && window.removeEventListener) {
+                if (this.onWindowBlur) {
+                    window.removeEventListener('blur', this.onWindowBlur);
+                    this.onWindowBlur = null;
+                }
+                if (this.onVisibilityChange) {
+                    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+                    this.onVisibilityChange = null;
+                }
+            }
+        } catch (e) {
+            // 非 Web 平台忽略
+        }
+    }
+
+    /**
+     * 检测 ?debug=1 URL 参数
+     */
+    private detectDebugFlag(): void {
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                this.debugEnabled = /[?&]debug=1\b/.test(window.location.search);
+            }
+        } catch (e) {
+            // 非 Web 平台忽略
+        }
+    }
+
+    /**
+     * 键盘事件（D 键切换诊断浮层；ESC/P 暂停或继续）
+     */
+    private onKeyDown(event: EventKeyboard): void {
+        if (event.keyCode === KeyCode.KEY_D) {
+            this.debugEnabled = !this.debugEnabled;
+            if (!this.debugEnabled) {
+                this.uiManager?.setDebugInfo(false);
+            }
+            logger.info(`Debug overlay: ${this.debugEnabled ? 'ON' : 'OFF'}`);
+        } else if (event.keyCode === KeyCode.ESCAPE || event.keyCode === KeyCode.KEY_P) {
+            // 暂停 / 继续切换
+            if (this.state === GameState.PAUSED) {
+                this.resumeGame();
+            } else {
+                this.pauseGame();
+            }
+        }
     }
 
     /**
@@ -134,14 +217,51 @@ export class GameManager extends Component {
     private bindInputEvents(): void {
         this.node.on(Node.EventType.TOUCH_START, this.onTouchStart, this);
         this.node.on(Node.EventType.TOUCH_END, this.onTouchEnd, this);
-        this.node.on(Node.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
-        logger.debug('Input events binded�');
+        // 触摸取消（移出、系统打断）视为中止蓄力，不起跳
+        this.node.on(Node.EventType.TOUCH_CANCEL, this.onTouchCancel, this);
+        // 键盘（D 键切换诊断浮层，ESC/P 暂停继续）
+        input.on(Input.EventType.KEY_DOWN, this.onKeyDown, this);
+
+        // Web 平台：窗口失焦/切后台时中止蓄力（暂停/继续由 ESC/P 键控制）
+        try {
+            if (typeof window !== 'undefined' && window.addEventListener) {
+                this.onWindowBlur = () => this.handleFocusLost();
+                this.onVisibilityChange = () => {
+                    if (document.hidden) {
+                        this.handleFocusLost();
+                    }
+                };
+                window.addEventListener('blur', this.onWindowBlur);
+                document.addEventListener('visibilitychange', this.onVisibilityChange);
+            }
+        } catch (e) {
+            // 非 Web 平台忽略
+        }
+
+        logger.debug('Input events binded');
+    }
+
+    /**
+     * 失焦/切后台处理：仅中止蓄力（不起跳、不暂停整局），与 Web 版 blur 口径一致。
+     * 暂停/继续由 ESC/P 键统一控制。切后台时引擎自然停帧 + update 的 deltaTime 上限已兜底跳变。
+     */
+    private handleFocusLost(): void {
+        if (this.state !== GameState.CHARGING) return;
+
+        // 中止蓄力，回到进行中状态，可再次蓄力
+        if (this.player) {
+            this.player.cancelCharging();
+        }
+        this.uiManager?.hidePowerBar();
+        this.state = GameState.PLAYING;
+        logger.debug('Charging canceled due to focus lost');
     }
 
     /**
      * 触摸开始
      */
     private onTouchStart(event: EventTouch): void {
+        // 仅在游戏进行中（未蓄力、未跳跃、未暂停）响应
         if (this.state !== GameState.PLAYING) return;
 
         logger.event('TOUCH_START', { state: this.state });
@@ -150,6 +270,7 @@ export class GameManager extends Component {
         if (this.player) {
             this.player.resetCharging();
         }
+        this.diag.chargeStartMs = Date.now();
 
         // 显示蓄力条
         this.uiManager?.showPowerBar();
@@ -157,9 +278,12 @@ export class GameManager extends Component {
     }
 
     /**
-     * 触摸结束
+     * 触摸结束（松开 = 起跳）
      */
     private onTouchEnd(event: EventTouch): void {
+        // 隐藏蓄力条（无论如何都清理，避免残留）
+        this.uiManager?.hidePowerBar();
+
         if (this.state !== GameState.CHARGING) return;
 
         const power = this.player?.power || 0;
@@ -169,11 +293,29 @@ export class GameManager extends Component {
 
         if (this.player) {
             this.player.jump();
+            this.diag.lastChargeMs = Date.now() - this.diag.chargeStartMs;
+            this.diag.lastJumpVx = this.player.vx;
+            this.diag.lastJumpVy = this.player.vy;
             logger.info(`Player jumped with power: ${power.toFixed(2)}`);
         }
+    }
 
+    /**
+     * 触摸取消（移出画布 / 系统打断）= 中止蓄力，不起跳
+     */
+    private onTouchCancel(event: EventTouch): void {
         // 隐藏蓄力条
         this.uiManager?.hidePowerBar();
+
+        if (this.state !== GameState.CHARGING) return;
+
+        logger.event('TOUCH_CANCEL', { state: this.state });
+
+        // 中止蓄力，回到进行中状态，可再次蓄力
+        if (this.player) {
+            this.player.cancelCharging();
+        }
+        this.state = GameState.PLAYING;
     }
 
     /**
@@ -192,6 +334,8 @@ export class GameManager extends Component {
         this.uiManager?.updateScore(0);
         this.uiManager?.hideStartPanel();
         this.uiManager?.hideGameOverPanel();
+        // 清理蓄力条残留（游戏结束立即重开时）
+        this.uiManager?.hidePowerBar();
 
         // 清除旧数据
         this.clearGame();
@@ -321,23 +465,67 @@ export class GameManager extends Component {
     }
 
     update(deltaTime: number): void {
-        if (this.state === GameState.IDLE || this.state === GameState.GAME_OVER) {
+        // 空闲、暂停、结束状态不推进物理
+        if (this.state === GameState.IDLE ||
+            this.state === GameState.PAUSED ||
+            this.state === GameState.GAME_OVER) {
             return;
         }
 
+        // 限制最大 deltaTime，避免掉帧/切后台恢复时的大步长导致穿台或跳变（与 Web 对齐）
+        const dt = Math.min(deltaTime, 0.05);
+
         // 蓄力状态更新
         if (this.state === GameState.CHARGING && this.player) {
-            const powerRatio = this.player.updateCharging(deltaTime);
+            const powerRatio = this.player.updateCharging(dt);
             this.uiManager?.updatePowerBar(powerRatio);
         }
 
         // 跳跃状态更新
         if (this.state === GameState.JUMPING && this.player) {
-            this.updateJumping(deltaTime);
+            this.updateJumping(dt);
+        }
+
+        // 相机平滑跟随玩家（与 Web 一致，避免瞬移造成的目标平台/角色错位观感）
+        if (this.player) {
+            this.updateCamera();
         }
 
         // 更新显示位置
         this.updateDisplayPositions();
+
+        // 刷新诊断浮层
+        this.updateDebugOverlay();
+    }
+
+    /**
+     * 刷新诊断浮层内容
+     */
+    private updateDebugOverlay(): void {
+        if (!this.debugEnabled) {
+            this.uiManager?.setDebugInfo(false);
+            return;
+        }
+        const p = this.player;
+        const lines = [
+            `状态: ${this.state}`,
+            `平台索引: ${this.currentPlatformIndex}  平台数: ${this.platforms.length}`,
+            `蓄力时长: ${this.diag.lastChargeMs.toFixed(0)} ms`,
+            `起跳速度: vx=${this.diag.lastJumpVx.toFixed(0)} vy=${this.diag.lastJumpVy.toFixed(0)}`,
+            `上次落地: ${this.diag.lastResult}  落点偏移: ${this.diag.lastLandDx.toFixed(0)} px`,
+            `相机X: ${this.cameraX.toFixed(0)}`,
+            p ? `角色: x=${p.x.toFixed(0)} y=${p.y.toFixed(0)}` : '角色: -'
+        ];
+        this.uiManager?.setDebugInfo(true, lines.join('\n'));
+    }
+
+    /**
+     * 相机平滑跟随：让玩家保持在视口左侧约 1/3 处
+     */
+    private updateCamera(): void {
+        if (!this.player) return;
+        const targetCameraX = Math.max(0, this.player.x - GameSettings.cameraOffsetX);
+        this.cameraX += (targetCameraX - this.cameraX) * this.cameraFollowSpeed;
     }
 
     /**
@@ -354,6 +542,7 @@ export class GameManager extends Component {
 
         // 检测掉落
         if (this.player.isFallen()) {
+            this.diag.lastResult = '掉落';
             logger.warning(`Player fallen at position: (${this.player.x.toFixed(0)}, ${this.player.y.toFixed(0)})`);
             this.gameOver();
         }
@@ -369,6 +558,8 @@ export class GameManager extends Component {
         if (!targetPlatform) return;
 
         if (this.player.canLandOn(targetPlatform)) {
+            this.diag.lastResult = '成功';
+            this.diag.lastLandDx = this.player.x - targetPlatform.x;
             this.player.land(targetPlatform);
             logger.debug(`Player landed on platform ${this.currentPlatformIndex + 1}`);
             this.onSuccessfulLanding(targetPlatform);
@@ -405,9 +596,7 @@ export class GameManager extends Component {
             newTarget.setTarget(true);
         }
 
-        // 移动相机
-        this.cameraX = this.player!.x - GameSettings.cameraOffsetX;
-        logger.debug(`Camera moved to x: ${this.cameraX.toFixed(0)}`);
+        // 相机由 updateCamera 平滑跟随，此处不再瞬移
 
         // 恢复游戏状态
         this.state = GameState.PLAYING;
@@ -418,10 +607,14 @@ export class GameManager extends Component {
 
     /**
      * 清理旧平台
+     *
+     * 仅回收当前所站平台之前（index > 0）的平台，绝不回收当前平台与目标平台，
+     * 避免目标高亮/落地判定错位。
      */
     private cleanupOldPlatforms(): void {
         let cleanedCount = 0;
         while (this.platforms.length > 0 &&
+               this.currentPlatformIndex > 0 &&
                this.platforms[0].right < this.cameraX - GameSettings.platformCleanupThreshold) {
             const oldPlatform = this.platforms.shift();
             if (oldPlatform) {
@@ -457,6 +650,12 @@ export class GameManager extends Component {
     private gameOver(): void {
         this.state = GameState.GAME_OVER;
 
+        // 清理输入残留：隐藏蓄力条、中止可能的蓄力
+        this.uiManager?.hidePowerBar();
+        if (this.player) {
+            this.player.cancelCharging();
+        }
+
         const isNewRecord = this.score > this.bestScore;
 
         // 更新最高分
@@ -472,7 +671,37 @@ export class GameManager extends Component {
             totalPlatforms: this.currentPlatformIndex + 1
         });
 
-        // 显示游戏结束面板
-        this.uiManager?.showGameOverPanel(this.score, this.bestScore);
+        // 显示游戏结束面板（传入准确的新纪录标志）
+        this.uiManager?.showGameOverPanel(this.score, this.bestScore, isNewRecord);
+    }
+
+    /**
+     * 暂停游戏（切后台/失焦时可调用）
+     */
+    public pauseGame(): void {
+        if (this.state !== GameState.PLAYING &&
+            this.state !== GameState.CHARGING &&
+            this.state !== GameState.JUMPING) {
+            return;
+        }
+
+        // 若正在蓄力，中止蓄力并清理蓄力条，避免继续后残留
+        if (this.state === GameState.CHARGING && this.player) {
+            this.player.cancelCharging();
+            this.uiManager?.hidePowerBar();
+        }
+
+        this.stateBeforePause = this.state === GameState.CHARGING ? GameState.PLAYING : this.state;
+        this.state = GameState.PAUSED;
+        logger.info('Game paused');
+    }
+
+    /**
+     * 继续游戏
+     */
+    public resumeGame(): void {
+        if (this.state !== GameState.PAUSED) return;
+        this.state = this.stateBeforePause;
+        logger.info('Game resumed');
     }
 }
