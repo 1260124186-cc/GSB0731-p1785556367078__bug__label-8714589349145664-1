@@ -7,7 +7,7 @@
  */
 
 import { Node, Vec3 } from 'cc';
-import { PlayerConfig, PlatformConfig } from './GameConfig';
+import { PlayerConfig, PlatformConfig, GameSettings } from './GameConfig';
 import { Platform } from './Platform';
 import { createLogger, LogModule } from './Logger';
 
@@ -111,7 +111,7 @@ export class Player {
      * @returns 当前蓄力比例 (0-1)
      */
     updateCharging(deltaTime: number): number {
-        const maxPower = PlayerConfig.maxJumpForce - PlayerConfig.minJumpForce;
+        const maxPower = PlayerConfig.maxPower;
         const previousPower = this.power;
         this.power = Math.min(this.power + PlayerConfig.chargeSpeed * deltaTime, maxPower);
 
@@ -132,13 +132,27 @@ export class Player {
     }
 
     /**
+     * 取消蓄力（未起跳，直接归位）
+     * 用于触摸取消（系统打断）、暂停等场景，避免蓄力状态与压缩效果残留
+     */
+    cancelCharging(): void {
+        this.power = 0;
+        // 恢复缩放到原始状态
+        this.node.setScale(1, this.originalScaleY, 1);
+        logger.debug('Charging cancelled');
+    }
+
+    /**
      * 开始跳跃
      */
     jump(): void {
-        // 计算跳跃力度
-        const jumpForce = PlayerConfig.minJumpForce + this.power;
-        this.vx = jumpForce * 0.8;
-        this.vy = jumpForce * 0.6;
+        // 统一的蓄力→起跳曲线（与 Web 同构）：距离随蓄力比例线性、弧高固定
+        const chargeRatio = Math.min(Math.max(this.power / PlayerConfig.maxPower, 0), 1);
+        const effRatio = Math.max(chargeRatio, PlayerConfig.minChargeRatio);
+
+        // 水平速度随蓄力比例线性增长；垂直速度固定（弧高恒定）
+        this.vx = effRatio * PlayerConfig.maxJumpDistanceSpeed;
+        this.vy = PlayerConfig.jumpSpeed;
         this.isJumping = true;
 
         // 重置落地检测状态
@@ -147,8 +161,7 @@ export class Player {
         this.hasCrossedPlatformLevel = false;
 
         logger.event('JUMP', {
-            power: this.power.toFixed(2),
-            jumpForce: jumpForce.toFixed(2),
+            ratio: effRatio.toFixed(2),
             vx: this.vx.toFixed(2),
             vy: this.vy.toFixed(2)
         });
@@ -234,20 +247,24 @@ export class Player {
             if (!this.hasCrossedPlatformLevel) {
                 this.hasCrossedPlatformLevel = true;
 
-                // 检查当前水平位置是否在平台范围内
-                const isInRange = this.centerX >= platform.left && this.centerX <= platform.right;
+                // 使用「水平重叠比例」判定是否在平台上，口径与 Web 版一致：
+                // 玩家与平台的水平重叠达到玩家宽度的 landingOverlapRatio 即算落地
+                const overlapLeft = Math.max(this.left, platform.left);
+                const overlapRight = Math.min(this.right, platform.right);
+                const overlap = overlapRight - overlapLeft;
+                const isInRange = overlap >= this.width * GameSettings.landingOverlapRatio;
 
                 if (isInRange) {
                     // 在平台范围内，可以落地
                     this.landingState = LandingState.CAN_LAND;
                     this.wasInPlatformRangeAtCrossing = true;
-                    logger.debug(`Landing approved: playerX=${this.centerX.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    logger.debug(`Landing approved: playerX=${this.centerX.toFixed(0)}, overlap=${overlap.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return true;
                 } else {
                     // 不在平台范围内，标记为错过
                     this.landingState = LandingState.MISSED;
                     this.wasInPlatformRangeAtCrossing = false;
-                    logger.debug(`Landing denied (missed): playerX=${this.centerX.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    logger.debug(`Landing denied (missed): playerX=${this.centerX.toFixed(0)}, overlap=${overlap.toFixed(0)}, range=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return false;
                 }
             }

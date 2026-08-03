@@ -10,18 +10,20 @@ import { Color } from 'cc';
 
 /**
  * 平台配置
+ * 数值口径 = Web 基准 ×1.2（Cocos 画布 960 = Web 基准 800 ×1.2），
+ * 使「宽度/画布、间距/画布」等比例与 Web 完全一致。
  */
 export const PlatformConfig = {
-    /** 平台最小宽度 */
-    minWidth: 80,
-    /** 平台最大宽度 */
-    maxWidth: 150,
-    /** 平台高度 */
-    height: 20,
-    /** 平台之间最小间距 */
-    minGap: 100,
-    /** 平台之间最大间距 */
-    maxGap: 200,
+    /** 平台最小宽度（Web 60 ×1.2） */
+    minWidth: 72,
+    /** 平台最大宽度（Web 120 ×1.2） */
+    maxWidth: 144,
+    /** 平台高度（Web 20 ×1.2） */
+    height: 24,
+    /** 平台之间最小间距（Web 80 ×1.2） */
+    minGap: 96,
+    /** 平台之间最大间距（Web 200 ×1.2） */
+    maxGap: 240,
     /** 平台默认颜色 */
     color: new Color(103, 194, 58, 255),
     /** 平台高亮颜色（目标平台） */
@@ -30,22 +32,31 @@ export const PlatformConfig = {
 
 /**
  * 玩家配置
+ * 蓄力→起跳曲线与 Web 完全同构：固定弧高 + 水平速度随蓄力比例线性。
+ * 飞行时间 = 2*jumpSpeed/|gravity| = 2*720/1800 = 0.8s（与 Web 一致）。
+ * 满蓄力水平距离 = maxJumpDistanceSpeed*0.8 = 345.6，distance/maxGap = 1.44（与 Web 一致）。
  */
 export const PlayerConfig = {
-    /** 玩家宽度 */
-    width: 40,
-    /** 玩家高度 */
-    height: 60,
+    /** 玩家宽度（Web 30 ×1.2） */
+    width: 36,
+    /** 玩家高度（Web 40 ×1.2） */
+    height: 48,
     /** 玩家颜色 */
     color: new Color(64, 158, 255, 255),
-    /** 最小跳跃力度 */
-    minJumpForce: 300,
-    /** 最大跳跃力度 */
-    maxJumpForce: 800,
-    /** 蓄力速度 */
-    chargeSpeed: 500,
-    /** 重力加速度 */
-    gravity: -1500
+    /** 快速点按的最小起跳比例（约 12%，与 Web 一致） */
+    minChargeRatio: 0.12,
+    /** 从 0 蓄满所需时间（秒），与 Web 一致 */
+    chargeTimeToFull: 1.2,
+    /** 蓄力最大值（Web 300 ×1.2） */
+    maxPower: 360,
+    /** 蓄力速度 = maxPower / chargeTimeToFull = 300 */
+    chargeSpeed: 300,
+    /** 满蓄力时的水平速度（Web 360 ×1.2 = 432） */
+    maxJumpDistanceSpeed: 432,
+    /** 起跳垂直速度（向上为正，Web 600 ×1.2 = 720） */
+    jumpSpeed: 720,
+    /** 重力加速度（向下为负，Web 1500 ×1.2 = 1800） */
+    gravity: -1800
 };
 
 /**
@@ -60,10 +71,25 @@ export const GameSettings = {
     canvasWidth: 960,
     /** 画布高度 */
     canvasHeight: 640,
-    /** 相机初始X偏移 */
-    cameraOffsetX: 200,
+    /** 相机初始X偏移（玩家保持在屏幕左侧该偏移处） */
+    cameraOffsetX: 320,
+    /** 相机平滑跟随系数（与 Web 版口径一致，0.1） */
+    cameraSpeed: 0.1,
     /** 平台清理阈值（相机左侧多少像素外清理） */
-    platformCleanupThreshold: 100
+    platformCleanupThreshold: 100,
+    /**
+     * 落地判定容差：玩家与平台的水平重叠达到玩家宽度的该比例即算落地。
+     * 与 Web 版保持一致，确保两端边缘落台松紧口径统一。
+     */
+    landingOverlapRatio: 0.3
+};
+
+/**
+ * 调试配置（轻量诊断，不做完整开发者面板）
+ */
+export const DebugConfig = {
+    /** 是否输出关键诊断日志（长按时长、起跳速度、落点、平台索引、状态等） */
+    enabled: false
 };
 
 /**
@@ -108,6 +134,8 @@ export enum GameState {
     CHARGING = 'charging',
     /** 跳跃中 */
     JUMPING = 'jumping',
+    /** 已暂停 */
+    PAUSED = 'paused',
     /** 游戏结束 */
     GAME_OVER = 'gameover'
 }
