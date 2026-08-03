@@ -1,0 +1,7 @@
+{
+  "__version__": "1.0.0",
+  "name": "jump-game",
+  "author": "Jump Game Team",
+  "version": "1.0.0",
+  "description": "跳一跳游戏 - 基于 Cocos Creator 3.8.8 和 TypeScript 的休闲游戏"
+}

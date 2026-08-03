@@ -1,0 +1,67 @@
+services:
+  # ============================================
+  # 前端管理后台服务 - HTML5 Canvas + JavaScript
+  # ============================================
+  frontend-admin:
+    build:
+      context: ./frontend-admin
+      dockerfile: Dockerfile
+    container_name: frontend-admin
+    ports:
+      - "8081:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - app-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "app.name=jump-game-admin"
+      - "app.version=1.0.0"
+      - "app.engine=html5-canvas"
+      - "app.language=javascript"
+
+  # ============================================
+  # Cocos Creator 版本 - Cocos Creator 3.8.8 + TypeScript
+  # ============================================
+  # 注意: 需要先在 Cocos Creator 编辑器中完成构建
+  # 将构建产物放到 frontend-cocos/dist/ 目录后再启动
+  # ============================================
+  frontend-cocos:
+    build:
+      context: ./frontend-cocos
+      dockerfile: Dockerfile
+    container_name: frontend-cocos
+    ports:
+      - "8082:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - app-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "app.name=jump-game-cocos"
+      - "app.version=1.0.0"
+      - "app.engine=cocos-creator-3.8.8"
+      - "app.language=typescript"
+
+networks:
+  app-network:
+    driver: bridge

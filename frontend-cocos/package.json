@@ -1,0 +1,22 @@
+{
+  "name": "jump-game-cocos",
+  "version": "1.0.0",
+  "description": "跳一跳游戏 - Cocos Creator 3.8.8 + TypeScript",
+  "main": "index.js",
+  "scripts": {
+    "build": "echo 'Please use Cocos Creator Editor to build the project'",
+    "preview": "echo 'Please use Cocos Creator Editor to preview the project'"
+  },
+  "keywords": [
+    "cocos",
+    "cocos-creator",
+    "typescript",
+    "game",
+    "jump"
+  ],
+  "author": "Jump Game Team",
+  "license": "MIT",
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}

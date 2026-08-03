@@ -1,0 +1,453 @@
+/**
+ * 组件样式
+ * 仿 Element Plus 组件设计
+ */
+
+/* ===== 按钮组件 ===== */
+.el-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-sm);
+    height: 32px;
+    padding: 8px 15px;
+    font-size: var(--el-font-size-base);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    background-color: var(--el-bg-color);
+    border: 1px solid var(--el-border-color);
+    border-radius: var(--el-border-radius-base);
+    color: var(--el-text-color-regular);
+    transition: all var(--el-transition-duration-fast);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.el-button:hover {
+    color: var(--el-color-primary);
+    border-color: var(--el-color-primary-light-7);
+    background-color: var(--el-color-primary-light-9);
+}
+
+.el-button:active {
+    color: var(--el-color-primary-dark-2);
+    border-color: var(--el-color-primary-dark-2);
+}
+
+.el-button:focus-visible {
+    outline: 2px solid var(--el-color-primary-light-5);
+    outline-offset: 1px;
+}
+
+.el-button--primary {
+    color: #fff;
+    background-color: var(--el-color-primary);
+    border-color: var(--el-color-primary);
+}
+
+.el-button--primary:hover {
+    background-color: var(--el-color-primary-light-3);
+    border-color: var(--el-color-primary-light-3);
+    color: #fff;
+}
+
+.el-button--primary:active {
+    background-color: var(--el-color-primary-dark-2);
+    border-color: var(--el-color-primary-dark-2);
+}
+
+.el-button--success {
+    color: #fff;
+    background-color: var(--el-color-success);
+    border-color: var(--el-color-success);
+}
+
+.el-button--success:hover {
+    background-color: #85ce61;
+    border-color: #85ce61;
+    color: #fff;
+}
+
+.el-button--danger {
+    color: #fff;
+    background-color: var(--el-color-danger);
+    border-color: var(--el-color-danger);
+}
+
+.el-button--danger:hover {
+    background-color: #f78989;
+    border-color: #f78989;
+    color: #fff;
+}
+
+.el-button--default {
+    color: var(--el-text-color-regular);
+    background-color: var(--el-bg-color);
+    border-color: var(--el-border-color);
+}
+
+/* 按钮尺寸 */
+.el-button--large {
+    height: 40px;
+    padding: 12px 20px;
+    font-size: var(--el-font-size-base);
+    border-radius: var(--el-border-radius-base);
+}
+
+.el-button--small {
+    height: 24px;
+    padding: 5px 11px;
+    font-size: var(--el-font-size-extra-small);
+    border-radius: calc(var(--el-border-radius-base) - 1px);
+}
+
+/* 按钮图标 */
+.el-button__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.el-button__icon svg {
+    width: 1em;
+    height: 1em;
+}
+
+/* 按钮加载状态 */
+.el-button--loading {
+    position: relative;
+    pointer-events: none;
+    opacity: 0.7;
+}
+
+.el-button--loading::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    background-color: rgba(255, 255, 255, 0.35);
+}
+
+.el-button--loading .el-button__icon {
+    animation: button-loading-rotate 2s linear infinite;
+}
+
+@keyframes button-loading-rotate {
+    100% {
+        transform: rotate(360deg);
+    }
+}
+
+/* 按钮禁用状态 */
+.el-button:disabled,
+.el-button--disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+/* ===== 卡片组件 ===== */
+.el-card {
+    background-color: var(--el-bg-color);
+    border-radius: var(--el-border-radius-base);
+    border: 1px solid var(--el-border-color-light);
+    box-shadow: var(--el-box-shadow-light);
+    overflow: hidden;
+    transition: box-shadow var(--el-transition-duration);
+}
+
+.el-card:hover {
+    box-shadow: var(--el-box-shadow);
+}
+
+.el-card__header {
+    padding: var(--spacing-md) var(--spacing-lg);
+    border-bottom: 1px solid var(--el-border-color-light);
+    background-color: var(--el-fill-color-light);
+}
+
+.el-card__body {
+    padding: var(--spacing-lg);
+}
+
+/* ===== Toast 消息提示 ===== */
+.toast-container {
+    position: fixed;
+    top: var(--spacing-lg);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--el-index-popper);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--spacing-sm);
+    pointer-events: none;
+}
+
+.el-toast {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-md) var(--spacing-lg);
+    background-color: var(--el-bg-color-overlay);
+    border-radius: var(--el-border-radius-base);
+    box-shadow: var(--el-box-shadow);
+    font-size: var(--el-font-size-base);
+    color: var(--el-text-color-regular);
+    pointer-events: auto;
+    animation: toast-fade-in var(--el-transition-duration) ease-out;
+}
+
+.el-toast--success {
+    background-color: var(--el-color-success-light);
+    color: var(--el-color-success);
+}
+
+.el-toast--warning {
+    background-color: var(--el-color-warning-light);
+    color: var(--el-color-warning);
+}
+
+.el-toast--error {
+    background-color: var(--el-color-danger-light);
+    color: var(--el-color-danger);
+}
+
+.el-toast--info {
+    background-color: var(--el-color-info-light);
+    color: var(--el-color-info);
+}
+
+.el-toast__icon {
+    font-size: 18px;
+}
+
+.el-toast--fade-out {
+    animation: toast-fade-out var(--el-transition-duration) ease-out forwards;
+}
+
+@keyframes toast-fade-in {
+    from {
+        opacity: 0;
+        transform: translateY(-20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes toast-fade-out {
+    from {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    to {
+        opacity: 0;
+        transform: translateY(-20px);
+    }
+}
+
+/* ===== 模态框组件 ===== */
+.modal-container {
+    position: fixed;
+    inset: 0;
+    z-index: var(--el-index-popper);
+    display: none;
+}
+
+.modal-container--visible {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.modal-overlay {
+    position: absolute;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+    animation: modal-overlay-in var(--el-transition-duration) ease-out;
+}
+
+.el-modal {
+    position: relative;
+    width: 90%;
+    max-width: 500px;
+    background-color: var(--el-bg-color);
+    border-radius: var(--el-border-radius-base);
+    box-shadow: var(--el-box-shadow-dark);
+    animation: modal-content-in var(--el-transition-duration) ease-out;
+}
+
+.el-modal__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--spacing-md) var(--spacing-lg);
+    border-bottom: 1px solid var(--el-border-color-light);
+}
+
+.el-modal__title {
+    font-size: var(--el-font-size-large);
+    font-weight: 500;
+    color: var(--el-text-color-primary);
+}
+
+.el-modal__close {
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--el-border-radius-base);
+    color: var(--el-text-color-secondary);
+    transition: all var(--el-transition-duration-fast);
+}
+
+.el-modal__close:hover {
+    background-color: var(--el-fill-color-light);
+    color: var(--el-text-color-primary);
+}
+
+.el-modal__body {
+    padding: var(--spacing-lg);
+}
+
+.el-modal__footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-md) var(--spacing-lg);
+    border-top: 1px solid var(--el-border-color-light);
+}
+
+@keyframes modal-overlay-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes modal-content-in {
+    from {
+        opacity: 0;
+        transform: scale(0.9);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+/* ===== 徽章组件 ===== */
+.el-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    font-size: var(--el-font-size-extra-small);
+    font-weight: 500;
+    color: #fff;
+    background-color: var(--el-color-danger);
+    border-radius: 10px;
+}
+
+.el-badge--primary {
+    background-color: var(--el-color-primary);
+}
+
+.el-badge--success {
+    background-color: var(--el-color-success);
+}
+
+.el-badge--warning {
+    background-color: var(--el-color-warning);
+}
+
+/* ===== 进度条组件 ===== */
+.el-progress {
+    width: 100%;
+    height: 6px;
+    background-color: var(--el-fill-color);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.el-progress__bar {
+    height: 100%;
+    background-color: var(--el-color-primary);
+    border-radius: 3px;
+    transition: width var(--el-transition-duration-fast);
+}
+
+.el-progress--success .el-progress__bar {
+    background-color: var(--el-color-success);
+}
+
+.el-progress--warning .el-progress__bar {
+    background-color: var(--el-color-warning);
+}
+
+.el-progress--danger .el-progress__bar {
+    background-color: var(--el-color-danger);
+}
+
+/* ===== Tag 标签 ===== */
+.el-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0 9px;
+    font-size: var(--el-font-size-extra-small);
+    color: var(--el-color-primary);
+    background-color: var(--el-color-primary-light-9);
+    border: 1px solid var(--el-color-primary-light-8);
+    border-radius: var(--el-border-radius-base);
+}
+
+.el-tag--success {
+    color: var(--el-color-success);
+    background-color: var(--el-color-success-light);
+    border-color: #c2e7b0;
+}
+
+.el-tag--warning {
+    color: var(--el-color-warning);
+    background-color: var(--el-color-warning-light);
+    border-color: #f5dab1;
+}
+
+.el-tag--danger {
+    color: var(--el-color-danger);
+    background-color: var(--el-color-danger-light);
+    border-color: #fbc4c4;
+}
+
+.el-tag--info {
+    color: var(--el-color-info);
+    background-color: var(--el-color-info-light);
+    border-color: #d3d4d6;
+}
+
+/* ===== Divider 分割线 ===== */
+.el-divider {
+    display: flex;
+    align-items: center;
+    margin: var(--spacing-lg) 0;
+}
+
+.el-divider::before,
+.el-divider::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--el-border-color);
+}
+
+.el-divider__text {
+    padding: 0 var(--spacing-md);
+    color: var(--el-text-color-secondary);
+    font-size: var(--el-font-size-small);
+}

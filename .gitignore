@@ -1,0 +1,69 @@
+# ============================================
+# 跳一跳游戏 .gitignore
+# ============================================
+
+# ===== 通用 =====
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.temp
+
+# ===== Node.js =====
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ===== IDE =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ===== 构建输出 =====
+build/
+dist/
+!frontend-admin/dist/
+!frontend-cocos/dist/
+!frontend-cocos/dist/index.html
+
+# ============================================
+# Cocos Creator 项目
+# ============================================
+
+# 临时文件
+frontend-cocos/temp/
+frontend-cocos/local/
+frontend-cocos/library/
+
+# 构建输出（保留 dist 目录结构）
+frontend-cocos/build/
+
+# 日志
+frontend-cocos/*.log
+
+# 本地配置
+frontend-cocos/local/**
+!frontend-cocos/local/.gitkeep
+
+# ============================================
+# Docker
+# ============================================
+*.tar
+docker-compose.override.yml
+
+# ===== 环境配置 =====
+.env
+.env.local
+.env.*.local
+*.env
+
+# ===== 测试 =====
+coverage/
+.nyc_output/
+
+# ===== 其他 =====
+*.bak
+*.backup

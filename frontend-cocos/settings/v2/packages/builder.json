@@ -1,0 +1,26 @@
+{
+  "__version__": "1.0.0",
+  "common": {
+    "startScene": "assets/scenes/Main.scene",
+    "outputName": "jump-game",
+    "platform": "web-mobile",
+    "buildPath": "build",
+    "md5Cache": false,
+    "mergeJson": true,
+    "compressTexture": true,
+    "packAutoAtlas": true,
+    "includeSpriteFrames": true
+  },
+  "web-mobile": {
+    "embedWebDebugger": false,
+    "previewWidth": "960",
+    "previewHeight": "640",
+    "orientation": "landscape",
+    "renderingMode": "canvas"
+  },
+  "web-desktop": {
+    "embedWebDebugger": false,
+    "previewWidth": "1280",
+    "previewHeight": "720"
+  }
+}

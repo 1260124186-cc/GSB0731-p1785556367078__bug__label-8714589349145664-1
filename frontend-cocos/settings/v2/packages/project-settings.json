@@ -1,0 +1,31 @@
+{
+  "__version__": "1.0.0",
+  "general": {
+    "startScene": "ba31be6b-0316-419d-901c-3a6cdf2367dc",
+    "designResolutionWidth": 960,
+    "designResolutionHeight": 640,
+    "fitWidth": false,
+    "fitHeight": true
+  },
+  "scripting": {
+    "scriptBundleName": "main",
+    "useBuildInJsLib": true,
+    "allowSeparateDeclarations": false
+  },
+  "modules": {
+    "base": true,
+    "gfx-webgl": true,
+    "gfx-webgl2": true,
+    "3d": false,
+    "2d": true,
+    "ui": true,
+    "particle": false,
+    "physics": false,
+    "spine": false,
+    "dragon-bones": false,
+    "tween": true,
+    "terrain": false,
+    "profiler": true,
+    "tiled-map": false
+  }
+}

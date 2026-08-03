@@ -1,0 +1,11 @@
+{
+  "name": "jump-game",
+  "engine": "cocos-creator-js",
+  "version": "3.8.8",
+  "creator": {
+    "version": "3.8.8"
+  },
+  "id": "jump-game-cocos-01556",
+  "type": "3d",
+  "description": "跳一跳游戏 - 基于 Cocos Creator 3.8.8 和 TypeScript 的休闲游戏"
+}

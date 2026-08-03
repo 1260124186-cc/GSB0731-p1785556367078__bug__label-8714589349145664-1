@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="description" content="跳一跳 - 一款有趣的HTML5休闲游戏">
+    <meta name="keywords" content="跳一跳, 游戏, HTML5, Canvas">
+    <title>跳一跳 - Jump Jump Game</title>
+    
+    <!-- CSS 样式 -->
+    <link rel="stylesheet" href="css/variables.css">
+    <link rel="stylesheet" href="css/base.css">
+    <link rel="stylesheet" href="css/components.css">
+    <link rel="stylesheet" href="css/game.css">
+    
+    <!-- 预连接优化 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+</head>
+<body>
+    <!-- 主容器 -->
+    <div id="app" class="app-container">
+        <!-- 头部 -->
+        <header class="app-header">
+            <div class="header-content">
+                <div class="logo">
+                    <span class="logo-icon">🎮</span>
+                    <span class="logo-text">跳一跳</span>
+                </div>
+                <div class="header-right">
+                    <div class="score-display" id="headerScore">
+                        <span class="score-label">得分</span>
+                        <span class="score-value" id="currentScore">0</span>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- 主内容区 -->
+        <main class="app-main">
+            <!-- 游戏区域卡片 -->
+            <div class="game-card">
+                <!-- 游戏画布容器 -->
+                <div class="canvas-wrapper" id="canvasWrapper">
+                    <canvas id="gameCanvas"></canvas>
+                    
+                    <!-- 蓄力进度条 -->
+                    <div class="power-bar-container" id="powerBarContainer">
+                        <div class="power-bar-label">蓄力中...</div>
+                        <div class="power-bar">
+                            <div class="power-bar-fill" id="powerBarFill"></div>
+                        </div>
+                    </div>
+                    
+                    <!-- 开始界面覆盖层 -->
+                    <div class="game-overlay" id="startOverlay">
+                        <div class="overlay-content">
+                            <h1 class="game-title">跳一跳</h1>
+                            <p class="game-subtitle">点击蓄力，松开跳跃</p>
+                            <button class="el-button el-button--primary el-button--large" id="startBtn">
+                                <span class="el-button__icon">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                                        <path d="M8 5v14l11-7z"/>
+                                    </svg>
+                                </span>
+                                <span>开始游戏</span>
+                            </button>
+                            <div class="game-tips">
+                                <div class="tip-item">
+                                    <span class="tip-icon">👆</span>
+                                    <span>按住屏幕蓄力</span>
+                                </div>
+                                <div class="tip-item">
+                                    <span class="tip-icon">🎯</span>
+                                    <span>蓄力越久跳得越远</span>
+                                </div>
+                                <div class="tip-item">
+                                    <span class="tip-icon">⭐</span>
+                                    <span>成功落地得分</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- 游戏结束覆盖层 -->
+                    <div class="game-overlay game-overlay--hidden" id="gameOverOverlay">
+                        <div class="overlay-content game-over-content">
+                            <div class="game-over-icon">💔</div>
+                            <h2 class="game-over-title">游戏结束</h2>
+                            
+                            <!-- 得分卡片区域 -->
+                            <div class="score-cards">
+                                <!-- 本次得分卡片 -->
+                                <div class="score-card score-card--primary">
+                                    <div class="score-card-header">
+                                        <span class="score-card-icon">🎯</span>
+                                        <span class="score-card-title">本次得分</span>
+                                    </div>
+                                    <div class="score-card-body">
+                                        <span class="score-card-value" id="finalScore">0</span>
+                                        <span class="score-card-unit">分</span>
+                                    </div>
+                                    <div class="score-card-footer">
+                                        <span class="score-card-desc" id="scoreComment">继续加油！</span>
+                                    </div>
+                                    <div class="score-card-decoration"></div>
+                                </div>
+                                
+                                <!-- 最高记录卡片 -->
+                                <div class="score-card score-card--gold">
+                                    <div class="score-card-header">
+                                        <span class="score-card-icon">🏆</span>
+                                        <span class="score-card-title">最高记录</span>
+                                    </div>
+                                    <div class="score-card-body">
+                                        <span class="score-card-value" id="bestScore">0</span>
+                                        <span class="score-card-unit">分</span>
+                                    </div>
+                                    <div class="score-card-footer">
+                                        <span class="score-card-badge" id="recordBadge">历史最佳</span>
+                                    </div>
+                                    <div class="score-card-decoration"></div>
+                                </div>
+                            </div>
+                            
+                            <!-- 新纪录提示 -->
+                            <div class="new-record-tip" id="newRecordTip">
+                                <span class="new-record-icon">🎉</span>
+                                <span class="new-record-text">恭喜！创造新纪录！</span>
+                            </div>
+                            
+                            <!-- 再玩一局按钮 -->
+                            <button class="el-button el-button--primary el-button--large restart-btn" id="restartBtn">
+                                <span class="el-button__icon">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                                        <path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+                                    </svg>
+                                </span>
+                                <span>再玩一局</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- 游戏状态栏 -->
+                <div class="game-status-bar" id="gameStatusBar">
+                    <div class="status-item">
+                        <span class="status-icon">🎯</span>
+                        <span class="status-label">当前得分:</span>
+                        <span class="status-value" id="statusScore">0</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-icon">🏆</span>
+                        <span class="status-label">最高记录:</span>
+                        <span class="status-value" id="statusBestScore">0</span>
+                    </div>
+                    <div class="status-item status-item--highlight">
+                        <span class="status-icon">📍</span>
+                        <span class="status-label">状态:</span>
+                        <span class="status-value status-badge" id="gameStatus">等待开始</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- 操作说明卡片 -->
+            <div class="info-card">
+                <div class="card-header">
+                    <h3 class="card-title">
+                        <span class="card-icon">📖</span>
+                        游戏说明
+                    </h3>
+                </div>
+                <div class="card-body">
+                    <ol class="instruction-list">
+                        <li>点击「开始游戏」按钮开始</li>
+                        <li>按住屏幕或鼠标进行蓄力</li>
+                        <li>蓄力时间越长，跳跃距离越远</li>
+                        <li>松开后角色将自动跳跃</li>
+                        <li>成功落在下一个平台得1分</li>
+                        <li>落空则游戏结束</li>
+                    </ol>
+                </div>
+            </div>
+        </main>
+
+        <!-- 底部 -->
+        <footer class="app-footer">
+            <p class="footer-text">© 2024 跳一跳游戏 | 使用 HTML5 Canvas 构建</p>
+        </footer>
+    </div>
+
+    <!-- Toast 消息容器 -->
+    <div class="toast-container" id="toastContainer"></div>
+    
+    <!-- 模态框容器 -->
+    <div class="modal-container" id="modalContainer"></div>
+
+    <!-- JavaScript 模块 -->
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>
