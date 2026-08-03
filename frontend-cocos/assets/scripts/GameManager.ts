@@ -2,8 +2,17 @@
  * 游戏管理器
  * Game Manager
  *
- * @author Jump Game Team
- * @description 游戏核心逻辑管理
+ * 负责协调玩家、平台、相机、UI 和输入。
+ *
+ * 会话隔离设计（与 Web 版同口径）：
+ * - _sessionId 在每次 startGame/gameOver/destroy 时递增。
+ * - 每次 TOUCH_START 记录所属会话 _activeTouchSession；
+ *   TOUCH_END/TOUCH_CANCEL 必须匹配该会话才处理，否则丢弃。
+ * - visibilitychange/blur 回调捕获当前会话，回调执行时校验。
+ * - startGame/resumeGame 按钮回调通过闭包捕获调用时的会话，
+ *   执行时校验，防止旧面板的延迟点击污染新会话。
+ * - update() 开头记录帧会话，内部如果触发了 gameOver/startGame
+ *   导致会话变化，后续逻辑通过帧快照提前退出。
  */
 
 import {
@@ -11,267 +20,329 @@ import {
     Component,
     Node,
     UITransform,
-    Sprite,
     sys,
     EventTouch,
     Color,
-    Graphics
+    Graphics,
+    Label
 } from 'cc';
 import { GameState, GameSettings, PlatformConfig, PlayerConfig, StorageKeys } from './GameConfig';
 import { Platform, PlatformFactory } from './Platform';
-import { Player } from './Player';
+import { Player, PlayerState } from './Player';
 import { UIManager } from './UIManager';
 import { createLogger, LogModule } from './Logger';
 
-const { ccclass, property } = _decorator;
+const { ccclass } = _decorator;
 
-// 创建日志器
 const logger = createLogger(LogModule.GAME);
 
-/**
- * 游戏管理器组件
- * 负责协调游戏各模块，处理游戏流程
- */
 @ccclass('GameManager')
 export class GameManager extends Component {
-    // 层级节点
     private gameLayer: Node | null = null;
     private uiLayer: Node | null = null;
-
-    // 管理器
     private uiManager: UIManager | null = null;
 
-    // 游戏数据
     private state: GameState = GameState.IDLE;
     private score: number = 0;
     private bestScore: number = 0;
     private platforms: Platform[] = [];
     private player: Player | null = null;
     private currentPlatformIndex: number = 0;
-    private cameraX: number = 0;
 
-    // 常量
+    private cameraX: number = 0;
+    private targetCameraX: number = 0;
+
     private readonly canvasOffsetY: number = GameSettings.canvasHeight / 2;
+
+    private debugEnabled: boolean = false;
+    private debugLabel: Label | null = null;
+
+    private _sessionId: number = 0;
+    private _activeTouchSession: number = -1;
+    private _activeTouchId: number = -1;
 
     onLoad(): void {
         logger.info('GameManager initializing...');
 
-        // 加载最高分
         this.loadBestScore();
-
-        // 构建场景
         this.buildScene();
-
-        // 绑定输入事件
         this.bindInputEvents();
+        this.bindVisibilityEvents();
 
-        logger.info('GameManager initialized successfully');
+        this.debugEnabled = this.detectDebug();
+        if (this.debugEnabled) {
+            this.createDebugLabel();
+        }
+
+        logger.info('GameManager initialized');
     }
 
-    /**
-     * 加载最高分
-     */
+    private detectDebug(): boolean {
+        try {
+            if (typeof window !== 'undefined' && window.location) {
+                const params = new URLSearchParams(window.location.search);
+                return params.has('debug') || params.get('debug') === '1';
+            }
+        } catch (e) { /* ignore */ }
+        return false;
+    }
+
     private loadBestScore(): void {
-        const saved = sys.localStorage.getItem(StorageKeys.bestScore);
-        this.bestScore = saved ? parseInt(saved, 10) : 0;
+        try {
+            const saved = sys.localStorage.getItem(StorageKeys.bestScore);
+            const parsed = saved ? parseInt(saved, 10) : 0;
+            this.bestScore = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+        } catch (e) {
+            this.bestScore = 0;
+        }
         logger.info(`Best score loaded: ${this.bestScore}`);
     }
 
-    /**
-     * 保存最高分
-     */
     private saveBestScore(): void {
-        sys.localStorage.setItem(StorageKeys.bestScore, this.bestScore.toString());
-        logger.info(`Best score saved: ${this.bestScore}`);
+        try {
+            sys.localStorage.setItem(StorageKeys.bestScore, String(this.bestScore));
+        } catch (e) {
+            logger.warning('Failed to save best score');
+        }
     }
 
-    /**
-     * 构建场景
-     */
     private buildScene(): void {
-        logger.debug('Building scene...');
-
-        // 设置Canvas尺寸
         const uiTransform = this.node.getComponent(UITransform);
         if (uiTransform) {
             uiTransform.setContentSize(GameSettings.canvasWidth, GameSettings.canvasHeight);
-            logger.debug(`Canvas size set to: ${GameSettings.canvasWidth}x${GameSettings.canvasHeight}`);
         }
 
-        // 创建游戏层
         this.gameLayer = this.createLayer('GameLayer');
-        logger.debug('GameLayer created');
-
-        // 创建UI层
         this.uiLayer = this.createLayer('UILayer');
-        logger.debug('UILayer created');
 
-        // 初始化UI管理器
-        this.uiManager = new UIManager(this.uiLayer, () => this.startGame());
+        this.uiManager = new UIManager(
+            this.uiLayer,
+            (panelSession: number) => this.handleStartRequest(panelSession),
+            (panelSession: number) => this.handleResumeRequest(panelSession)
+        );
         this.uiManager.initialize();
-
-        // 显示开始界面
-        this.uiManager.showStartPanel();
-        logger.debug('Scene built successfully');
+        this.uiManager.showStartPanel(this._sessionId);
     }
 
-    /**
-     * 创建层级节点
-     */
     private createLayer(name: string): Node {
         const node = new Node(name);
         this.node.addChild(node);
 
         const transform = node.addComponent(UITransform);
         transform.setContentSize(GameSettings.canvasWidth, GameSettings.canvasHeight);
-
         return node;
     }
 
-    /**
-     * 绑定输入事件
-     */
     private bindInputEvents(): void {
         this.node.on(Node.EventType.TOUCH_START, this.onTouchStart, this);
         this.node.on(Node.EventType.TOUCH_END, this.onTouchEnd, this);
-        this.node.on(Node.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
-        logger.debug('Input events binded�');
+        this.node.on(Node.EventType.TOUCH_CANCEL, this.onTouchCancel, this);
+    }
+
+    private bindVisibilityEvents(): void {
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', this.onVisibilityChange);
+        }
+        if (typeof window !== 'undefined') {
+            window.addEventListener('blur', this.onVisibilityChange);
+        }
     }
 
     /**
-     * 触摸开始
+     * visibilitychange/blur 回调：捕获注册时的会话，执行时校验。
+     * 如果会话已变（比如失焦期间发生了重开），直接丢弃。
      */
+    private onVisibilityChange = (): void => {
+        const mySession = this._sessionId;
+        if (this.state !== GameState.CHARGING && this.state !== GameState.PLAYING) return;
+        // 会话在事件排队期间发生了变化，丢弃
+        if (mySession !== this._sessionId) return;
+
+        if (this.state === GameState.CHARGING && this.player) {
+            this.player.cancelCharging();
+            this.uiManager?.hidePowerBar();
+        }
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+        this.pauseGame();
+    };
+
+    // ===== 输入事件（带会话校验） =====
+
     private onTouchStart(event: EventTouch): void {
         if (this.state !== GameState.PLAYING) return;
+        if (!this.player) return;
+        if (this.player.state !== PlayerState.IDLE && this.player.state !== PlayerState.LANDED) return;
 
-        logger.event('TOUCH_START', { state: this.state });
+        this._activeTouchSession = this._sessionId;
+        this._activeTouchId = event.getID();
 
         this.state = GameState.CHARGING;
-        if (this.player) {
-            this.player.resetCharging();
-        }
-
-        // 显示蓄力条
+        this.player.startCharging();
         this.uiManager?.showPowerBar();
-        logger.debug('Started charging');
     }
 
-    /**
-     * 触摸结束
-     */
     private onTouchEnd(event: EventTouch): void {
+        // 会话校验：如果触摸开始后发生了重开/结束，丢弃
+        if (this._activeTouchSession !== this._sessionId) {
+            this._activeTouchSession = -1;
+            this._activeTouchId = -1;
+            return;
+        }
+        if (this._activeTouchId !== event.getID() && this._activeTouchId !== -1) return;
         if (this.state !== GameState.CHARGING) return;
 
-        const power = this.player?.power || 0;
-        logger.event('TOUCH_END', { power: power.toFixed(2) });
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+        this.releaseJump();
+    }
 
-        this.state = GameState.JUMPING;
+    private onTouchCancel(event: EventTouch): void {
+        if (this._activeTouchSession !== this._sessionId) {
+            this._activeTouchSession = -1;
+            this._activeTouchId = -1;
+            return;
+        }
+        if (this._activeTouchId !== event.getID() && this._activeTouchId !== -1) return;
+        if (this.state !== GameState.CHARGING) return;
 
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+
+        if (this.player && this.player.power >= PlayerConfig.minPower * 0.5) {
+            this.releaseJump();
+        } else {
+            this.cancelCharging();
+        }
+    }
+
+    private releaseJump(): void {
         if (this.player) {
             this.player.jump();
-            logger.info(`Player jumped with power: ${power.toFixed(2)}`);
         }
-
-        // 隐藏蓄力条
+        this.state = GameState.JUMPING;
         this.uiManager?.hidePowerBar();
     }
 
+    private cancelCharging(): void {
+        if (this.player) {
+            this.player.cancelCharging();
+        }
+        this.state = GameState.PLAYING;
+        this.uiManager?.hidePowerBar();
+    }
+
+    // ===== 按钮回调（带面板会话校验） =====
+
     /**
-     * 开始游戏
+     * "开始游戏"/"再玩一局"按钮入口。
+     * panelSession 是面板显示时记录的会话；如果点击时会话已变
+     * （比如期间已通过其他途径重开），丢弃此次点击。
+     */
+    private handleStartRequest(panelSession: number): void {
+        if (panelSession !== this._sessionId) {
+            logger.warning('Start request ignored: stale panel session', {
+                panelSession, currentSession: this._sessionId
+            });
+            return;
+        }
+        this.startGame();
+    }
+
+    /**
+     * "继续游戏"按钮入口，同样校验面板会话。
+     */
+    private handleResumeRequest(panelSession: number): void {
+        if (panelSession !== this._sessionId) {
+            logger.warning('Resume request ignored: stale panel session', {
+                panelSession, currentSession: this._sessionId
+            });
+            return;
+        }
+        this.resumeGame();
+    }
+
+    // ===== 游戏生命周期 =====
+
+    /**
+     * 开始游戏 / 重新开始。
+     * 递增 sessionId，使所有旧触摸、旧回调失效。
      */
     private startGame(): void {
-        logger.event('GAME_START', { previousScore: this.score, bestScore: this.bestScore });
+        this._sessionId++;
+        const mySession = this._sessionId;
 
-        // 重置状态
+        logger.event('GAME_START', { session: mySession });
+
+        if (this.state === GameState.PAUSED) {
+            this.resumeGame();
+            return;
+        }
+
+        // 使任何进行中的触摸失效
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+
         this.state = GameState.PLAYING;
         this.score = 0;
         this.currentPlatformIndex = 0;
         this.cameraX = 0;
+        this.targetCameraX = 0;
 
-        // 更新UI
         this.uiManager?.updateScore(0);
         this.uiManager?.hideStartPanel();
         this.uiManager?.hideGameOverPanel();
+        this.uiManager?.hidePausePanel();
+        this.uiManager?.hidePowerBar();
 
-        // 清除旧数据
         this.clearGame();
 
-        // 创建初始平台
-        const firstPlatform = this.createPlatform(150, GameSettings.groundY);
-        logger.debug(`First platform created at x: ${firstPlatform.x}, width: ${firstPlatform.width}`);
+        const firstPlatform = this.createPlatform(150, GameSettings.groundY, PlatformConfig.maxWidth);
+        this.createNextPlatform();
 
-        const secondPlatform = this.createNextPlatform();
-        if (secondPlatform) {
-            logger.debug(`Second platform created at x: ${secondPlatform.x}, width: ${secondPlatform.width}`);
-        }
-
-        // 设置目标平台
         if (this.platforms.length > 1) {
             this.platforms[1].setTarget(true);
-            logger.debug('Target platform set');
         }
 
-        // 创建玩家
         this.createPlayer();
-        logger.info('Game started successfully');
+
+        // 会话安全检查：如果在初始化过程中会话被改变则中止
+        if (mySession !== this._sessionId) return;
     }
 
-    /**
-     * 清除游戏数据
-     */
     private clearGame(): void {
-        logger.debug(`Clearing game data: ${this.platforms.length} platforms`);
-
-        // 清除平台
         for (const platform of this.platforms) {
             platform.destroy();
         }
         this.platforms = [];
-
-        // 重置平台计数器
         PlatformFactory.resetCounter();
 
-        // 清除玩家
         if (this.player) {
             this.player.destroy();
             this.player = null;
         }
-
-        logger.debug('Game data cleared');
     }
 
-    /**
-     * 创建平台
-     */
     private createPlatform(x: number, y: number, width?: number): Platform {
         const w = width || PlatformFactory.randomWidth();
-
         const node = this.createSprite('Platform', this.gameLayer!, PlatformConfig.color, w, PlatformConfig.height);
         node.setPosition(x - this.cameraX, y - this.canvasOffsetY);
 
         const platform = new Platform(node, w, x, y);
+        platform.updateColor();
         this.platforms.push(platform);
-
-        logger.debug(`Platform created: index=${this.platforms.length - 1}, x=${x.toFixed(0)}, width=${w.toFixed(0)}`);
         return platform;
     }
 
-    /**
-     * 创建下一个平台
-     */
     private createNextPlatform(): Platform | null {
         const lastPlatform = this.platforms[this.platforms.length - 1];
         if (!lastPlatform) return null;
 
         const width = PlatformFactory.randomWidth();
         const x = PlatformFactory.calculateNextX(lastPlatform, width);
-
         return this.createPlatform(x, GameSettings.groundY, width);
     }
 
-    /**
-     * 创建玩家
-     */
     private createPlayer(): void {
         const firstPlatform = this.platforms[0];
         if (!firstPlatform) return;
@@ -281,30 +352,19 @@ export class GameManager extends Component {
 
         const node = this.createSprite('Player', this.gameLayer!, PlayerConfig.color, PlayerConfig.width, PlayerConfig.height);
         node.setPosition(x - this.cameraX, y - this.canvasOffsetY);
-
-        // 添加眼睛装饰
         this.addPlayerEyes(node);
 
         this.player = new Player(node, x, y);
-        logger.info(`Player created at position: (${x.toFixed(0)}, ${y.toFixed(0)})`);
     }
 
-    /**
-     * 添加玩家眼睛
-     */
     private addPlayerEyes(playerNode: Node): void {
         const eyeColor = new Color(255, 255, 255, 255);
-
         const leftEye = this.createSprite('LeftEye', playerNode, eyeColor, 8, 8);
         leftEye.setPosition(-8, 15);
-
         const rightEye = this.createSprite('RightEye', playerNode, eyeColor, 8, 8);
         rightEye.setPosition(8, 15);
     }
 
-    /**
-     * 创建精灵节点（使用 Graphics 绘制纯色矩形）
-     */
     private createSprite(name: string, parent: Node, color: Color, width: number, height: number): Node {
         const node = new Node(name);
         parent.addChild(node);
@@ -314,54 +374,58 @@ export class GameManager extends Component {
 
         const graphics = node.addComponent(Graphics);
         graphics.fillColor = color;
-        graphics.rect(-width / 2, -height / 2, width, height);
+        graphics.roundRect(-width / 2, -height / 2, width, height, 8);
         graphics.fill();
 
         return node;
     }
 
+    // ===== 主循环 =====
+
     update(deltaTime: number): void {
-        if (this.state === GameState.IDLE || this.state === GameState.GAME_OVER) {
+        if (this.state === GameState.IDLE
+            || this.state === GameState.GAME_OVER
+            || this.state === GameState.PAUSED) {
             return;
         }
 
-        // 蓄力状态更新
-        if (this.state === GameState.CHARGING && this.player) {
-            const powerRatio = this.player.updateCharging(deltaTime);
-            this.uiManager?.updatePowerBar(powerRatio);
+        const frameSession = this._sessionId;
+
+        if (this.player) {
+            this.player.update(deltaTime);
         }
 
-        // 跳跃状态更新
+        if (this.state === GameState.CHARGING && this.player) {
+            const ratio = this.player.updateCharging(deltaTime);
+            this.uiManager?.updatePowerBar(ratio);
+        }
+
         if (this.state === GameState.JUMPING && this.player) {
             this.updateJumping(deltaTime);
         }
 
-        // 更新显示位置
+        // 如果 updateJumping 触发了 gameOver，会话已经递增，停止后续更新
+        if (frameSession !== this._sessionId) return;
+
+        this.updateCamera(deltaTime);
         this.updateDisplayPositions();
+
+        if (this.debugEnabled) {
+            this.updateDebugLabel();
+        }
     }
 
-    /**
-     * 更新跳跃逻辑
-     */
     private updateJumping(deltaTime: number): void {
         if (!this.player) return;
 
-        // 更新物理
         this.player.updateJumpPhysics(deltaTime);
-
-        // 检测落地
         this.checkLanding();
 
-        // 检测掉落
         if (this.player.isFallen()) {
-            logger.warning(`Player fallen at position: (${this.player.x.toFixed(0)}, ${this.player.y.toFixed(0)})`);
             this.gameOver();
         }
     }
 
-    /**
-     * 检测落地
-     */
     private checkLanding(): void {
         if (!this.player) return;
 
@@ -370,96 +434,88 @@ export class GameManager extends Component {
 
         if (this.player.canLandOn(targetPlatform)) {
             this.player.land(targetPlatform);
-            logger.debug(`Player landed on platform ${this.currentPlatformIndex + 1}`);
             this.onSuccessfulLanding(targetPlatform);
         }
     }
 
-    /**
-     * 成功落地处理
-     */
     private onSuccessfulLanding(platform: Platform): void {
-        // 增加分数
-        const previousScore = this.score;
         this.score += GameSettings.scorePerJump;
         this.uiManager?.updateScore(this.score);
 
-        logger.event('SCORE_UPDATE', {
-            previousScore,
-            newScore: this.score,
-            platformIndex: this.currentPlatformIndex + 1
-        });
-
-        // 更新平台索引
         this.currentPlatformIndex++;
-
-        // 取消当前平台高亮
         platform.setTarget(false);
 
-        // 创建新平台
         this.createNextPlatform();
 
-        // 设置新目标平台
         const newTarget = this.platforms[this.currentPlatformIndex + 1];
         if (newTarget) {
             newTarget.setTarget(true);
         }
 
-        // 移动相机
-        this.cameraX = this.player!.x - GameSettings.cameraOffsetX;
-        logger.debug(`Camera moved to x: ${this.cameraX.toFixed(0)}`);
-
-        // 恢复游戏状态
         this.state = GameState.PLAYING;
-
-        // 清理旧平台
         this.cleanupOldPlatforms();
     }
 
-    /**
-     * 清理旧平台
-     */
     private cleanupOldPlatforms(): void {
-        let cleanedCount = 0;
-        while (this.platforms.length > 0 &&
+        while (this.platforms.length > 2 &&
                this.platforms[0].right < this.cameraX - GameSettings.platformCleanupThreshold) {
-            const oldPlatform = this.platforms.shift();
-            if (oldPlatform) {
-                oldPlatform.destroy();
-                cleanedCount++;
-            }
+            const old = this.platforms.shift();
+            if (old) old.destroy();
             this.currentPlatformIndex--;
-        }
-
-        if (cleanedCount > 0) {
-            logger.debug(`Cleaned up ${cleanedCount} old platform(s), remaining: ${this.platforms.length}`);
         }
     }
 
-    /**
-     * 更新显示位置
-     */
+    private updateCamera(deltaTime: number): void {
+        if (!this.player) return;
+
+        const lookAt = this.player.x - GameSettings.canvasWidth * GameSettings.cameraLookRatio;
+        this.targetCameraX = Math.max(0, lookAt);
+
+        const followFactor = 1 - Math.pow(1 - GameSettings.cameraSmoothSpeed, deltaTime * 60);
+        this.cameraX += (this.targetCameraX - this.cameraX) * followFactor;
+    }
+
     private updateDisplayPositions(): void {
-        // 更新平台位置
         for (const platform of this.platforms) {
             platform.updateDisplayPosition(this.cameraX, this.canvasOffsetY);
         }
-
-        // 更新玩家位置
         if (this.player) {
             this.player.updateDisplayPosition(this.cameraX, this.canvasOffsetY);
         }
     }
 
-    /**
-     * 游戏结束
-     */
+    // ===== 暂停/继续 =====
+
+    private pauseGame(): void {
+        if (this.state !== GameState.PLAYING && this.state !== GameState.CHARGING) return;
+        this.state = GameState.PAUSED;
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+        this.uiManager?.showPausePanel(this._sessionId);
+        this.uiManager?.hidePowerBar();
+        logger.info('Game paused');
+    }
+
+    private resumeGame(): void {
+        if (this.state !== GameState.PAUSED) return;
+        this.state = GameState.PLAYING;
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+        this.uiManager?.hidePausePanel();
+        logger.info('Game resumed');
+    }
+
+    // ===== 游戏结束 =====
+
     private gameOver(): void {
+        this._sessionId++;
+
         this.state = GameState.GAME_OVER;
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+        this.uiManager?.hidePowerBar();
 
         const isNewRecord = this.score > this.bestScore;
-
-        // 更新最高分
         if (isNewRecord) {
             this.bestScore = this.score;
             this.saveBestScore();
@@ -469,10 +525,64 @@ export class GameManager extends Component {
             finalScore: this.score,
             bestScore: this.bestScore,
             isNewRecord,
-            totalPlatforms: this.currentPlatformIndex + 1
+            session: this._sessionId
         });
 
-        // 显示游戏结束面板
-        this.uiManager?.showGameOverPanel(this.score, this.bestScore);
+        this.uiManager?.showGameOverPanel(this.score, this.bestScore, isNewRecord, this._sessionId);
+    }
+
+    // ===== 调试 =====
+
+    private createDebugLabel(): void {
+        if (!this.uiLayer) return;
+        const node = new Node('DebugLabel');
+        this.uiLayer.addChild(node);
+        node.setPosition(-GameSettings.canvasWidth / 2 + 10, GameSettings.canvasHeight / 2 - 10);
+
+        const transform = node.addComponent(UITransform);
+        transform.setAnchorPoint(0, 1);
+        transform.setContentSize(400, 200);
+
+        this.debugLabel = node.addComponent(Label);
+        this.debugLabel.fontSize = 14;
+        this.debugLabel.lineHeight = 18;
+        this.debugLabel.color = new Color(103, 194, 58, 255);
+        this.debugLabel.horizontalAlign = Label.HorizontalAlign.LEFT;
+        this.debugLabel.verticalAlign = Label.VerticalAlign.TOP;
+        this.debugLabel.string = '';
+    }
+
+    private updateDebugLabel(): void {
+        if (!this.debugLabel || !this.player) return;
+        const dbg = this.player.getDebugInfo();
+        const target = this.platforms[this.currentPlatformIndex + 1];
+        const targetInfo = target
+            ? `idx=${this.currentPlatformIndex + 1} [${target.left.toFixed(0)},${target.right.toFixed(0)}]`
+            : 'none';
+        const lr = this.player.landingResult;
+        const lrStr = lr ? ` overlap=${lr.overlap}` : '';
+        this.debugLabel.string =
+            `state=${this.state} sess=${this._sessionId} touch=${this._activeTouchSession}\n` +
+            `player=${dbg.state} pos=(${dbg.x},${dbg.y}) v=(${dbg.vx},${dbg.vy})\n` +
+            `power=${dbg.power} charge=${dbg.chargeDur}\n` +
+            `cameraX=${this.cameraX.toFixed(1)} target=${targetInfo}${lrStr}\n` +
+            `platforms=${this.platforms.length} score=${this.score} best=${this.bestScore}`;
+    }
+
+    onDestroy(): void {
+        this._sessionId++;
+        this._activeTouchSession = -1;
+        this._activeTouchId = -1;
+
+        this.node.off(Node.EventType.TOUCH_START, this.onTouchStart, this);
+        this.node.off(Node.EventType.TOUCH_END, this.onTouchEnd, this);
+        this.node.off(Node.EventType.TOUCH_CANCEL, this.onTouchCancel, this);
+
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', this.onVisibilityChange);
+        }
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('blur', this.onVisibilityChange);
+        }
     }
 }
