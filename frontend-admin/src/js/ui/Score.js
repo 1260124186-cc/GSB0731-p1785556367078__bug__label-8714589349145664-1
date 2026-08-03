@@ -181,7 +181,11 @@ class Score {
      * @private
      */
     _loadBestScore() {
-        return getFromStorage(GameConfig.storage.bestScore, 0);
+        const value = getFromStorage(GameConfig.storage.bestScore, 0);
+        // 防止存储内容被污染后出现 NaN/非法值
+        return (typeof value === 'number' && Number.isFinite(value) && value > 0)
+            ? Math.floor(value)
+            : 0;
     }
 
     /**

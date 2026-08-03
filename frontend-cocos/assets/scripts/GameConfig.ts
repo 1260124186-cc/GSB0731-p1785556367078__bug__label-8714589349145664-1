@@ -38,12 +38,14 @@ export const PlayerConfig = {
     height: 60,
     /** 玩家颜色 */
     color: new Color(64, 158, 255, 255),
-    /** 最小跳跃力度 */
-    minJumpForce: 300,
-    /** 最大跳跃力度 */
-    maxJumpForce: 800,
-    /** 蓄力速度 */
-    chargeSpeed: 500,
+    /** 竖直起跳速度（固定，与 Web 版一致 -> 飞行时间与弧高固定） */
+    jumpSpeed: 600,
+    /** 蓄满所需时间（秒，与 Web 版一致） */
+    chargeTime: 1.2,
+    /** 轻点时的最小跳跃距离 */
+    minJumpDistance: 60,
+    /** 蓄满时的最大跳跃距离 */
+    maxJumpDistance: 350,
     /** 重力加速度 */
     gravity: -1500
 };
@@ -60,8 +62,10 @@ export const GameSettings = {
     canvasWidth: 960,
     /** 画布高度 */
     canvasHeight: 640,
-    /** 相机初始X偏移 */
-    cameraOffsetX: 200,
+    /** 相机偏移（玩家位于屏幕左侧 1/3，与 Web 版一致） */
+    cameraOffsetX: 320,
+    /** 相机跟随速度（每秒插值倍数，与 Web 版一致） */
+    cameraFollowSpeed: 6,
     /** 平台清理阈值（相机左侧多少像素外清理） */
     platformCleanupThreshold: 100
 };
