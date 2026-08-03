@@ -41,6 +41,8 @@ export interface UIElements {
     finalScoreLabel: Label | null;
     /** 最高分标签 */
     bestScoreLabel: Label | null;
+    /** 新纪录提示标签 */
+    newRecordLabel: Label | null;
 }
 
 /**
@@ -69,7 +71,8 @@ export class UIManager {
             powerBarFill: null,
             gameOverPanel: null,
             finalScoreLabel: null,
-            bestScoreLabel: null
+            bestScoreLabel: null,
+            newRecordLabel: null
         };
         logger.debug('UIManager instance created');
     }
@@ -291,6 +294,11 @@ export class UIManager {
         this.elements.bestScoreLabel = this.createLabel('BestScore', bestCard, '0', 42, UIConfig.warningColor);
         this.elements.bestScoreLabel.node.setPosition(0, 0);
 
+        // 新纪录提示（默认隐藏，仅在刷新纪录时显示）
+        this.elements.newRecordLabel = this.createLabel('NewRecord', this.elements.gameOverPanel, '🎉 恭喜！创造新纪录！', 22, UIConfig.warningColor);
+        this.elements.newRecordLabel.node.setPosition(0, -40);
+        this.elements.newRecordLabel.node.active = false;
+
         // 再玩一局按钮
         const restartButton = this.createButton('RestartButton', this.elements.gameOverPanel, '再玩一局', 200, 60, this.onStartGame);
         restartButton.setPosition(0, -100);
@@ -323,19 +331,24 @@ export class UIManager {
      * 显示游戏结束面板
      * @param score 最终得分
      * @param bestScore 最高分
+     * @param isNewRecord 是否创造新纪录
      */
-    showGameOverPanel(score: number, bestScore: number): void {
+    showGameOverPanel(score: number, bestScore: number, isNewRecord: boolean = false): void {
         if (this.elements.finalScoreLabel) {
             this.elements.finalScoreLabel.string = score.toString();
         }
         if (this.elements.bestScoreLabel) {
             this.elements.bestScoreLabel.string = bestScore.toString();
         }
+        // 新纪录提示（与 Web 版口径一致：仅在真正刷新纪录时显示）
+        if (this.elements.newRecordLabel) {
+            this.elements.newRecordLabel.node.active = isNewRecord;
+        }
         if (this.elements.gameOverPanel) {
             this.elements.gameOverPanel.active = true;
         }
 
-        logger.event('SHOW_GAME_OVER', { score, bestScore, isNewRecord: score >= bestScore });
+        logger.event('SHOW_GAME_OVER', { score, bestScore, isNewRecord });
     }
 
     /**

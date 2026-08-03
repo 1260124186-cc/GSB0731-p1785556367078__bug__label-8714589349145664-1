@@ -4,7 +4,7 @@
  */
 
 import { GameConfig } from '../config.js';
-import { clamp, lerp, easeOutQuad } from '../utils/helpers.js';
+import { clamp } from '../utils/helpers.js';
 
 // 玩家状态枚举
 export const PlayerState = {
@@ -71,6 +71,9 @@ export class Player {
 
         // 动画时间
         this.animationTime = 0;
+
+        // 落地压缩恢复计时器（用于在重置/重开时清理，避免残留副作用）
+        this._landTimer = null;
     }
 
     /**
@@ -138,6 +141,18 @@ export class Player {
     }
 
     /**
+     * 取消蓄力（未起跳，直接归位）
+     * 用于鼠标移出画布、触摸取消、暂停等场景，避免蓄力状态残留
+     */
+    cancelCharging() {
+        if (this.state !== PlayerState.CHARGING) return;
+
+        this.state = PlayerState.IDLE;
+        this.power = 0;
+        this.squash = 1;
+    }
+
+    /**
      * 释放跳跃
      */
     jump() {
@@ -149,21 +164,23 @@ export class Player {
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
 
-        // 根据蓄力计算跳跃速度
-        const minPower = GameConfig.power.minPower;
-        const effectivePower = Math.max(this.power, minPower);
+        // 统一的蓄力→起跳曲线：距离随蓄力比例线性、弧高固定
+        // effRatio ∈ [minChargeRatio, 1]，保证快速点按也有最小起跳
+        const powerCfg = GameConfig.power;
+        const chargeRatio = clamp(this.power / this.maxPower, 0, 1);
+        const effRatio = Math.max(chargeRatio, powerCfg.minChargeRatio);
 
-        // 水平速度
-        this.velocityX = effectivePower * GameConfig.power.jumpMultiplier;
+        // 水平速度随蓄力比例线性增长（maxJumpDistanceSpeed 已随 scale 缩放）
+        this.velocityX = effRatio * powerCfg.maxJumpDistanceSpeed;
 
-        // 垂直速度（负值向上）
+        // 垂直速度固定（弧高恒定，不随蓄力变化）
         this.velocityY = -GameConfig.physics.jumpSpeed;
 
         // 重置视觉效果
         this.squash = 1;
         this.power = 0;
 
-        console.log(`[Player] Jump started: vx=${this.velocityX.toFixed(2)}, vy=${this.velocityY.toFixed(2)}`);
+        console.log(`[Player] Jump started: ratio=${effRatio.toFixed(2)}, vx=${this.velocityX.toFixed(2)}, vy=${this.velocityY.toFixed(2)}`);
     }
 
     /**
@@ -220,18 +237,22 @@ export class Player {
             if (!this.hasReachedPlatformLevel) {
                 this.hasReachedPlatformLevel = true;
 
-                // 检查当前水平位置是否在平台范围内
-                const isInRange = this.x >= platform.left && this.x <= platform.right;
+                // 使用「水平重叠比例」判定是否在平台上，口径与 Cocos 版一致：
+                // 玩家与平台的水平重叠达到玩家宽度的 landingOverlapRatio 即算落地
+                const overlapLeft = Math.max(this.left, platform.left);
+                const overlapRight = Math.min(this.right, platform.right);
+                const overlap = overlapRight - overlapLeft;
+                const isInRange = overlap >= this.width * GameConfig.game.landingOverlapRatio;
 
                 if (isInRange) {
                     // 在平台范围内，可以落地
                     this.landingCheckState = LandingCheckState.CAN_LAND;
-                    console.log(`[Player] Landing approved: x=${this.x.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    console.log(`[Player] Landing approved: x=${this.x.toFixed(0)}, overlap=${overlap.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return true;
                 } else {
                     // 不在平台范围内，标记为错过
                     this.landingCheckState = LandingCheckState.MISSED;
-                    console.log(`[Player] Landing denied (missed): x=${this.x.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
+                    console.log(`[Player] Landing denied (missed): x=${this.x.toFixed(0)}, overlap=${overlap.toFixed(0)}, platform=[${platform.left.toFixed(0)}, ${platform.right.toFixed(0)}]`);
                     return false;
                 }
             }
@@ -259,7 +280,11 @@ export class Player {
 
         // 落地压缩效果
         this.squash = 0.8;
-        setTimeout(() => {
+        if (this._landTimer) {
+            clearTimeout(this._landTimer);
+        }
+        this._landTimer = setTimeout(() => {
+            this._landTimer = null;
             this.squash = 1;
             if (this.state === PlayerState.LANDED) {
                 this.state = PlayerState.IDLE;
@@ -281,6 +306,11 @@ export class Player {
      * @param {number} y Y坐标
      */
     reset(x, y) {
+        // 清理落地恢复计时器，避免上一局的延迟回调污染新一局状态
+        if (this._landTimer) {
+            clearTimeout(this._landTimer);
+            this._landTimer = null;
+        }
         this.x = x;
         this.y = y;
         this.velocityX = 0;
@@ -292,6 +322,26 @@ export class Player {
         this.scale = 1;
         this.landingCheckState = LandingCheckState.PENDING;
         this.hasReachedPlatformLevel = false;
+    }
+
+    /**
+     * 刷新与画布缩放相关的缓存参数
+     * 在 resize（adjustConfig 后）调用，并按尺寸比例同步当前速度，
+     * 使空中物理与新尺寸一致，避免尺寸变化后手感突变。
+     * @param {number} ratio 新旧 scale 的比值（newScale / oldScale）
+     */
+    refreshConfig(ratio = 1) {
+        this.width = GameConfig.player.width;
+        this.height = GameConfig.player.height;
+        this.maxPower = GameConfig.power.maxPower;
+        this.chargeSpeed = GameConfig.power.chargeSpeed;
+
+        // 按比例同步蓄力值与飞行速度，保持相对手感
+        if (ratio !== 1 && isFinite(ratio) && ratio > 0) {
+            this.power *= ratio;
+            this.velocityX *= ratio;
+            this.velocityY *= ratio;
+        }
     }
 
     /**
